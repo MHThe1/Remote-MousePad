@@ -38,3 +38,14 @@ arboard = "3"
 xcap = "0.9.4"
 image = "0.25.10"
 base64 = "0.22.1"
+
+# Pairing key generation (OS random source)
+getrandom = "0.3"
+
+# Direct Win32 input: virtual-desktop cursor positioning and smooth (sub-notch) wheel scrolling
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }

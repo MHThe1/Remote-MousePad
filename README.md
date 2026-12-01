@@ -44,9 +44,18 @@ npm run tauri dev
 ### Usage
 
 1. Launch the **MouseRemote** desktop app on your PC
-2. Scan the QR code shown in the app, or open `http://<LAN-IP>:9000` on your phone
-3. Connect — the phone UI loads instantly in your browser
+2. Scan the QR code shown in the app — it pairs your phone automatically.
+   Or open `http://<LAN-IP>:9000` on your phone and type the pairing code the app shows.
+3. The phone remembers the pairing, so next time it connects on its own
 4. Use the tabs to switch between Mouse, Keyboard, Media, Power, and Apps
+
+### Security
+
+Only paired phones can control the PC. The desktop app generates a random pairing key
+(saved in `%APPDATA%\com.mouseremote.app\pairing_key`) and puts it in the QR code; the
+server rejects WebSocket connections without it, and refuses connections opened by web
+pages other than its own. **Reset pairing** in the desktop app issues a new key and
+disconnects every phone — use it if someone else may have seen the QR code.
 
 ## Project Structure
 
@@ -57,6 +66,7 @@ MouseRemote/
 │   └── src/
 │       ├── lib.rs          # Tauri app entry
 │       ├── ws_server.rs    # WebSocket server (port 9001)
+│       ├── pairing.rs      # Pairing key + Origin checks
 │       ├── http_server.rs  # HTTP server for mobile PWA (port 9000)
 │       ├── input_handler.rs # Mouse/keyboard/media/power via enigo
 │       └── window_manager.rs # Windows EnumWindows API

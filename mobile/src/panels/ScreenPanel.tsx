@@ -9,6 +9,7 @@ import {
   hapticTap, hapticRightClick, hapticDouble, hapticModeChange,
   hapticScroll
 } from "../haptics";
+import { scrollButtonDelta } from "../lib/scroll";
 
 /* ── Types ──────────────────────────────────────────────────── */
 interface PCDimensions { width: number; height: number; }
@@ -163,7 +164,7 @@ export default function ScreenPanel() {
   useEffect(() => {
     ws.send({ type: "get_monitors" });
     ws.send({ type: "start_screen_stream", monitor_index: 0 });
-    const remove = ws.addMessageHandler((msg: any) => {
+    const remove = ws.addMessageHandler((msg) => {
       if      (msg.type === "monitors_list") setMonitors(msg.monitors || []);
       else if (msg.type === "screen_info")   setPcDim({ width: msg.width || 1920, height: msg.height || 1080 });
       else if (msg.type === "screen_frame")  setFrameSrc(msg.image || "");
@@ -260,8 +261,8 @@ export default function ScreenPanel() {
         // Simplified: shift = focal * (1/prevZ - 1/nextZ) expressed in screen space
         const prevTotal = t.baseScale * prevZ;
         const nextTotal = t.baseScale * nextZ;
-        let nx = t.x + focalX * (1 - nextTotal / prevTotal) + (newMid.x - s.pinchMid.x);
-        let ny = t.y + focalY * (1 - nextTotal / prevTotal) + (newMid.y - s.pinchMid.y);
+        const nx = t.x + focalX * (1 - nextTotal / prevTotal) + (newMid.x - s.pinchMid.x);
+        const ny = t.y + focalY * (1 - nextTotal / prevTotal) + (newMid.y - s.pinchMid.y);
 
         const c  = clamp(nx, ny, nextZ);
         t.z      = nextZ;
@@ -306,6 +307,13 @@ export default function ScreenPanel() {
     if (e.touches.length === 0) hideCursor();
   }, [doClick, hideCursor]);
 
+  // The OS took the touch away (notification, system gesture): no click, just reset.
+  const handleTouchCancel = useCallback(() => {
+    ts.current.dragged = false;
+    ts.current.lastCount = 0;
+    hideCursor();
+  }, [hideCursor]);
+
   const handleMouseDown = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
     if (e.button === 0) doClick(e.clientX, e.clientY);
   }, [doClick]);
@@ -328,8 +336,8 @@ export default function ScreenPanel() {
       const cy = w.clientHeight / 2;
       const prevTotal = t.baseScale * prevZ;
       const nextTotal = t.baseScale * nextZ;
-      let nx = t.x + cx * (1 - nextTotal / prevTotal);
-      let ny = t.y + cy * (1 - nextTotal / prevTotal);
+      const nx = t.x + cx * (1 - nextTotal / prevTotal);
+      const ny = t.y + cy * (1 - nextTotal / prevTotal);
       if (nextZ <= 1) { recalcBase(); return; } // reset to centered fit
       const c = clamp(nx, ny, nextZ);
       t.z = nextZ; t.x = c.x; t.y = c.y;
@@ -396,6 +404,7 @@ export default function ScreenPanel() {
       onTouchStart={handleTouchStart}
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
+      onTouchCancel={handleTouchCancel}
       onMouseDown={handleMouseDown}
       onMouseMove={handleMouseMove}
       onMouseLeave={hideCursor}
@@ -519,6 +528,7 @@ export default function ScreenPanel() {
           className={`trigger-btn trigger-left ${clickMode === "left" ? "mode-active" : ""}`}
           onTouchStart={(e) => { e.preventDefault(); hapticTap(); ws.send({ type: "mouse_down", button: "left" }); }}
           onTouchEnd={(e) => { e.preventDefault(); ws.send({ type: "mouse_up", button: "left" }); }}
+          onTouchCancel={() => ws.send({ type: "mouse_up", button: "left" })}
           onMouseDown={(e) => { e.preventDefault(); hapticTap(); ws.send({ type: "mouse_down", button: "left" }); }}
           onMouseUp={(e) => { e.preventDefault(); ws.send({ type: "mouse_up", button: "left" }); }}
           onMouseLeave={() => ws.send({ type: "mouse_up", button: "left" })}
@@ -533,6 +543,7 @@ export default function ScreenPanel() {
             className="trigger-btn trigger-middle"
             onTouchStart={(e) => { e.preventDefault(); hapticTap(); ws.send({ type: "mouse_down", button: "middle" }); }}
             onTouchEnd={(e) => { e.preventDefault(); ws.send({ type: "mouse_up", button: "middle" }); }}
+            onTouchCancel={() => ws.send({ type: "mouse_up", button: "middle" })}
             onMouseDown={(e) => { e.preventDefault(); hapticTap(); ws.send({ type: "mouse_down", button: "middle" }); }}
             onMouseUp={(e) => { e.preventDefault(); ws.send({ type: "mouse_up", button: "middle" }); }}
             onMouseLeave={() => ws.send({ type: "mouse_up", button: "middle" })}
@@ -541,11 +552,11 @@ export default function ScreenPanel() {
           </button>
           <div className="trigger-scroll-btns">
             <button id="screen-btn-scroll-up" className="scroll-mini-btn"
-              onTouchStart={(e) => { e.preventDefault(); hapticScroll(); ws.send({ type: "scroll", dx: 0, dy: 3 }); }}>
+              onTouchStart={(e) => { e.preventDefault(); hapticScroll(); ws.send({ type: "scroll", dx: 0, dy: scrollButtonDelta("up") }); }}>
               <ChevronUp size={14} />
             </button>
             <button id="screen-btn-scroll-down" className="scroll-mini-btn"
-              onTouchStart={(e) => { e.preventDefault(); hapticScroll(); ws.send({ type: "scroll", dx: 0, dy: -3 }); }}>
+              onTouchStart={(e) => { e.preventDefault(); hapticScroll(); ws.send({ type: "scroll", dx: 0, dy: scrollButtonDelta("down") }); }}>
               <ChevronDown size={14} />
             </button>
           </div>
@@ -556,6 +567,7 @@ export default function ScreenPanel() {
           className={`trigger-btn trigger-right ${clickMode === "right" ? "mode-active" : ""}`}
           onTouchStart={(e) => { e.preventDefault(); hapticRightClick(); ws.send({ type: "mouse_down", button: "right" }); }}
           onTouchEnd={(e) => { e.preventDefault(); ws.send({ type: "mouse_up", button: "right" }); }}
+          onTouchCancel={() => ws.send({ type: "mouse_up", button: "right" })}
           onMouseDown={(e) => { e.preventDefault(); hapticRightClick(); ws.send({ type: "mouse_down", button: "right" }); }}
           onMouseUp={(e) => { e.preventDefault(); ws.send({ type: "mouse_up", button: "right" }); }}
           onMouseLeave={() => ws.send({ type: "mouse_up", button: "right" })}

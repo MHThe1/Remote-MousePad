@@ -2,6 +2,8 @@ import { useState, useRef, useCallback, useEffect } from "react";
 import { ws } from "../ws";
 import { Keyboard, Hand, MousePointerClick, ChevronUp, ChevronDown, Disc } from "lucide-react";
 import { hapticTap, hapticRightClick, hapticScroll } from "../haptics";
+import { Accumulator, scrollButtonDelta, twoFingerScrollUnits } from "../lib/scroll";
+
 export default function TouchpadPanel() {
   const [showKeyboard, setShowKeyboard] = useState(false);
   const [textInput, setTextInput] = useState("");
@@ -13,6 +15,12 @@ export default function TouchpadPanel() {
   const isTwoFinger = useRef(false);
   const lastTwoFingerY = useRef<number | null>(null);
   const isDragging = useRef(false);
+  // Carry sub-pixel movement between touch events so slow, precise moves aren't lost.
+  const [acc] = useState(() => ({
+    x: new Accumulator(),
+    y: new Accumulator(),
+    scroll: new Accumulator(),
+  }));
 
   useEffect(() => {
     if (showKeyboard && inputRef.current) {
@@ -72,7 +80,6 @@ export default function TouchpadPanel() {
   };
 
   const SENSITIVITY = 1.8;
-  const SCROLL_SENSITIVITY = 0.4;
   const TAP_MAX_MOVE = 8;
   const TAP_MAX_TIME = 200;
 
@@ -86,13 +93,16 @@ export default function TouchpadPanel() {
       touchStartPos.current = { x: t.clientX, y: t.clientY };
       isTwoFinger.current = false;
       lastTwoFingerY.current = null;
+      acc.x.reset();
+      acc.y.reset();
     } else if (e.targetTouches.length === 2) {
       isTwoFinger.current = true;
       isDragging.current = false;
       const avgY = (e.targetTouches[0].clientY + e.targetTouches[1].clientY) / 2;
       lastTwoFingerY.current = avgY;
+      acc.scroll.reset();
     }
-  }, []);
+  }, [acc]);
 
   const onTouchMove = useCallback((e: React.TouchEvent) => {
     e.preventDefault();
@@ -101,10 +111,9 @@ export default function TouchpadPanel() {
       // Two-finger scroll
       const avgY = (e.targetTouches[0].clientY + e.targetTouches[1].clientY) / 2;
       if (lastTwoFingerY.current !== null) {
-        const dy = (avgY - lastTwoFingerY.current) * SCROLL_SENSITIVITY;
-        const scrollAmount = Math.round(dy);
-        if (scrollAmount !== 0) {
-          ws.send({ type: "scroll", dx: 0, dy: -scrollAmount });
+        const units = acc.scroll.take(twoFingerScrollUnits(lastTwoFingerY.current, avgY));
+        if (units !== 0) {
+          ws.send({ type: "scroll", dx: 0, dy: units });
         }
       }
       lastTwoFingerY.current = avgY;
@@ -114,15 +123,15 @@ export default function TouchpadPanel() {
     if (e.targetTouches.length === 1 && !isTwoFinger.current) {
       const t = e.targetTouches[0];
       if (lastTouch.current) {
-        const dx = Math.round((t.clientX - lastTouch.current.x) * SENSITIVITY);
-        const dy = Math.round((t.clientY - lastTouch.current.y) * SENSITIVITY);
+        const dx = acc.x.take((t.clientX - lastTouch.current.x) * SENSITIVITY);
+        const dy = acc.y.take((t.clientY - lastTouch.current.y) * SENSITIVITY);
         if (dx !== 0 || dy !== 0) {
           ws.send({ type: "mouse_move", dx, dy });
         }
       }
       lastTouch.current = { x: t.clientX, y: t.clientY };
     }
-  }, []);
+  }, [acc]);
 
   const onTouchEnd = useCallback((e: React.TouchEvent) => {
     e.preventDefault();
@@ -143,6 +152,14 @@ export default function TouchpadPanel() {
       }
     }
 
+    lastTouch.current = null;
+    touchStartPos.current = null;
+  }, []);
+
+  // The OS took the touch away (notification, gesture, call): end the gesture without a click.
+  const onTouchCancel = useCallback(() => {
+    isTwoFinger.current = false;
+    lastTwoFingerY.current = null;
     lastTouch.current = null;
     touchStartPos.current = null;
   }, []);
@@ -188,6 +205,7 @@ export default function TouchpadPanel() {
           onTouchStart={onTouchStart}
           onTouchMove={onTouchMove}
           onTouchEnd={onTouchEnd}
+          onTouchCancel={onTouchCancel}
         >
           <div className="touchpad-hint">
             <span className="touchpad-icon"><Hand size={32} strokeWidth={1.5} /></span>
@@ -203,6 +221,7 @@ export default function TouchpadPanel() {
           className="mouse-btn"
           onTouchStart={(e) => { e.preventDefault(); hapticTap(); ws.send({ type: "mouse_down", button: "left" }); }}
           onTouchEnd={(e) => { e.preventDefault(); ws.send({ type: "mouse_up", button: "left" }); }}
+          onTouchCancel={() => ws.send({ type: "mouse_up", button: "left" })}
           onMouseDown={(e) => { e.preventDefault(); hapticTap(); ws.send({ type: "mouse_down", button: "left" }); }}
           onMouseUp={(e) => { e.preventDefault(); ws.send({ type: "mouse_up", button: "left" }); }}
           onMouseLeave={() => ws.send({ type: "mouse_up", button: "left" })}
@@ -215,6 +234,7 @@ export default function TouchpadPanel() {
           className="mouse-btn mouse-btn-middle"
           onTouchStart={(e) => { e.preventDefault(); hapticTap(); ws.send({ type: "mouse_down", button: "middle" }); }}
           onTouchEnd={(e) => { e.preventDefault(); ws.send({ type: "mouse_up", button: "middle" }); }}
+          onTouchCancel={() => ws.send({ type: "mouse_up", button: "middle" })}
           onMouseDown={(e) => { e.preventDefault(); hapticTap(); ws.send({ type: "mouse_down", button: "middle" }); }}
           onMouseUp={(e) => { e.preventDefault(); ws.send({ type: "mouse_up", button: "middle" }); }}
           onMouseLeave={() => ws.send({ type: "mouse_up", button: "middle" })}
@@ -226,6 +246,7 @@ export default function TouchpadPanel() {
           className="mouse-btn"
           onTouchStart={(e) => { e.preventDefault(); hapticRightClick(); ws.send({ type: "mouse_down", button: "right" }); }}
           onTouchEnd={(e) => { e.preventDefault(); ws.send({ type: "mouse_up", button: "right" }); }}
+          onTouchCancel={() => ws.send({ type: "mouse_up", button: "right" })}
           onMouseDown={(e) => { e.preventDefault(); hapticRightClick(); ws.send({ type: "mouse_down", button: "right" }); }}
           onMouseUp={(e) => { e.preventDefault(); ws.send({ type: "mouse_up", button: "right" }); }}
           onMouseLeave={() => ws.send({ type: "mouse_up", button: "right" })}
@@ -239,14 +260,14 @@ export default function TouchpadPanel() {
         <button
           id="btn-scroll-up"
           className="scroll-btn"
-          onTouchStart={(e) => { e.preventDefault(); hapticScroll(); ws.send({ type: "scroll", dx: 0, dy: 3 }); }}
+          onTouchStart={(e) => { e.preventDefault(); hapticScroll(); ws.send({ type: "scroll", dx: 0, dy: scrollButtonDelta("up") }); }}
         >
           <ChevronUp size={16} /> Scroll Up
         </button>
         <button
           id="btn-scroll-down"
           className="scroll-btn"
-          onTouchStart={(e) => { e.preventDefault(); hapticScroll(); ws.send({ type: "scroll", dx: 0, dy: -3 }); }}
+          onTouchStart={(e) => { e.preventDefault(); hapticScroll(); ws.send({ type: "scroll", dx: 0, dy: scrollButtonDelta("down") }); }}
         >
           <ChevronDown size={16} /> Scroll Down
         </button>

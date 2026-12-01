@@ -2929,6 +2929,7 @@ dependencies = [
  "base64 0.22.1",
  "enigo",
  "futures-util",
+ "getrandom 0.3.4",
  "image",
  "local-ip-address",
  "serde",
@@ -2939,6 +2940,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tower-http",
+ "windows 0.61.3",
  "xcap",
 ]
 

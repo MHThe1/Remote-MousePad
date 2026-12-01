@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
-import { ws } from "./ws";
+import { ws, type ConnStatus } from "./ws";
+import { buildWsUrl, defaultServerUrl, loadKey, saveKey, takeKeyFromLocation } from "./lib/pairing";
 import TouchpadPanel from "./panels/TouchpadPanel";
 import ScreenPanel from "./panels/ScreenPanel";
 import KeyboardPanel from "./panels/KeyboardPanel";
@@ -21,42 +22,62 @@ const TABS: { id: Panel; icon: React.ReactNode; label: string }[] = [
   { id: "apps", icon: <LayoutGrid size={24} />, label: "Apps" },
 ];
 
+const STATUS_LABEL: Record<ConnStatus, string> = {
+  connected: "Connected",
+  connecting: "Connecting...",
+  unauthorized: "Not paired",
+};
+
+// The desktop QR code opens this page with #k=<pairing key>; remember it and clean the URL.
+const initialKey = takeKeyFromLocation() ?? loadKey();
+const initialServer = defaultServerUrl();
+
 export default function App() {
   const [panel, setPanel] = useState<Panel>("touchpad");
-  const [connected, setConnected] = useState(false);
-  const [showConnect, setShowConnect] = useState(true);
+  const [status, setStatus] = useState<ConnStatus>(ws.status);
+  const [showConnect, setShowConnect] = useState(!initialKey);
+  const [pairingKey, setPairingKey] = useState(initialKey ?? "");
+  const [serverUrl, setServerUrl] = useState(initialServer);
   const [audioHaptic, setAudioHaptic] = useState(getHapticAudio);
-  const [wsUrl, setWsUrl] = useState(() => {
-    // Auto-detect: the WS server is on same host, port 9001
-    const host = window.location.hostname;
-    return `ws://${host}:9001`;
-  });
 
   useEffect(() => {
-    ws.setStatusChangeHandler((c) => {
-      setConnected(c);
-      if (c) hapticSuccess(); else hapticError();
+    ws.setStatusChangeHandler((next, previous) => {
+      setStatus(next);
+      if (next === "connected") hapticSuccess();
+      else if (previous === "connected" || next === "unauthorized") hapticError();
+      if (next === "unauthorized") setShowConnect(true);
     });
-    ws.connect(wsUrl);
+    const url = initialKey ? buildWsUrl(initialServer, initialKey) : null;
+    if (url) ws.connect(url);
     return () => ws.disconnect();
   }, []);
 
-  const handleConnect = (url: string) => {
-    hapticTest(); // prime Vibration API on first real user gesture
-    setWsUrl(url);
+  /** Returns an error message to show, or null once connecting. */
+  const handleConnect = (server: string, key: string): string | null => {
+    if (!key.trim()) return "Enter the pairing code shown on your PC.";
+    const url = buildWsUrl(server, key);
+    if (!url) return "The PC address should look like ws://192.168.1.5:9001";
+    hapticTest(); // prime vibration/audio on a real user gesture
+    saveKey(key.trim());
+    setPairingKey(key.trim());
+    setServerUrl(server.trim());
+    setStatus("connecting");
     ws.disconnect();
     ws.connect(url);
     setShowConnect(false);
+    return null;
   };
 
   return (
     <div className="mobile-app">
-      {/* Connection Screen */}
+      {/* Pairing / connection screen */}
       {showConnect && (
         <ConnectScreen
-          defaultUrl={wsUrl}
+          defaultUrl={serverUrl}
+          defaultKey={pairingKey}
+          rejected={status === "unauthorized"}
           onConnect={handleConnect}
-          onSkip={() => setShowConnect(false)}
+          onClose={pairingKey ? () => setShowConnect(false) : undefined}
         />
       )}
 
@@ -66,10 +87,15 @@ export default function App() {
           <Mouse size={24} strokeWidth={2.5} className="logo-icon" />
           MouseRemote
         </div>
-        <div className={`conn-badge ${connected ? "conn" : "disconn"}`}>
+        <button
+          id="btn-connection"
+          className={`conn-badge ${status === "connected" ? "conn" : "disconn"}`}
+          onClick={() => setShowConnect(true)}
+          title="Connection settings"
+        >
           <span className="conn-dot"></span>
-          {connected ? "Connected" : "Reconnecting..."}
-        </div>
+          {STATUS_LABEL[status]}
+        </button>
         {/* Haptic / Audio indicator — tap to toggle on iOS, test on Android */}
         <button
           id="btn-haptic-test"
@@ -126,14 +152,20 @@ export default function App() {
 
 function ConnectScreen({
   defaultUrl,
+  defaultKey,
+  rejected,
   onConnect,
-  onSkip,
+  onClose,
 }: {
   defaultUrl: string;
-  onConnect: (url: string) => void;
-  onSkip: () => void;
+  defaultKey: string;
+  rejected: boolean;
+  onConnect: (url: string, key: string) => string | null;
+  onClose?: () => void;
 }) {
   const [url, setUrl] = useState(defaultUrl);
+  const [key, setKey] = useState(defaultKey);
+  const [error, setError] = useState<string | null>(null);
 
   return (
     <div className="connect-overlay">
@@ -141,9 +173,30 @@ function ConnectScreen({
         <div className="connect-logo">
           <Mouse size={48} strokeWidth={2} />
         </div>
-        <h1 className="connect-title">MouseRemote</h1>
-        <p className="connect-subtitle">Enter your PC's WebSocket address</p>
+        <h1 className="connect-title">Pair with your PC</h1>
+        <p className="connect-subtitle">
+          {rejected
+            ? "Your PC didn't accept this pairing code. Scan the QR code in the MouseRemote desktop app again, or type the code it shows."
+            : "Scan the QR code in the MouseRemote desktop app, or type the pairing code it shows."}
+        </p>
 
+        <label className="connect-label" htmlFor="pairing-key-input">Pairing code</label>
+        <div className="connect-input-row">
+          <input
+            id="pairing-key-input"
+            className="connect-input"
+            type="text"
+            value={key}
+            onChange={(e) => setKey(e.target.value)}
+            placeholder="xxxx-xxxx-xxxx-xxxx"
+            autoCapitalize="off"
+            autoCorrect="off"
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </div>
+
+        <label className="connect-label" htmlFor="ws-url-input">PC address</label>
         <div className="connect-input-row">
           <input
             id="ws-url-input"
@@ -152,23 +205,26 @@ function ConnectScreen({
             value={url}
             onChange={(e) => setUrl(e.target.value)}
             placeholder="ws://192.168.x.x:9001"
+            autoCapitalize="off"
+            autoCorrect="off"
+            spellCheck={false}
           />
         </div>
+
+        {error && <p className="connect-error">{error}</p>}
 
         <button
           id="btn-connect"
           className="connect-btn"
-          onClick={() => { hapticTest(); onConnect(url); }}
+          onClick={() => setError(onConnect(url, key))}
         >
           Connect
         </button>
-        <button
-          id="btn-skip-connect"
-          className="connect-skip"
-          onClick={() => { hapticTest(); onSkip(); }}
-        >
-          Auto-detect (same network)
-        </button>
+        {onClose && (
+          <button id="btn-close-connect" className="connect-skip" onClick={onClose}>
+            Cancel
+          </button>
+        )}
       </div>
     </div>
   );

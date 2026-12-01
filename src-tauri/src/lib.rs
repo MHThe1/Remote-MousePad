@@ -1,18 +1,23 @@
 mod http_server;
 mod input_handler;
+mod pairing;
 mod window_manager;
 mod ws_server;
 
 use local_ip_address::local_ip;
-use std::sync::{Arc, Mutex};
+use pairing::PairingState;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     Manager,
 };
-use ws_server::ConnectedClients;
+use ws_server::{ConnectedClients, WsConfig};
 
 const WS_PORT: u16 = 9001;
 const HTTP_PORT: u16 = 9000;
+/// Vite dev server for the phone UI (`mobile/vite.config.ts`); trusted only in debug builds.
+const MOBILE_DEV_PORT: u16 = 3001;
 
 #[derive(Clone, serde::Serialize)]
 pub struct ServerInfo {
@@ -20,6 +25,8 @@ pub struct ServerInfo {
     pub ws_port: u16,
     pub http_port: u16,
     pub connected_clients: usize,
+    /// Formatted as xxxx-xxxx-xxxx-xxxx.
+    pub pairing_key: String,
 }
 
 fn get_lan_ip() -> String {
@@ -64,32 +71,58 @@ fn get_lan_ip() -> String {
 }
 
 #[tauri::command]
-fn get_server_info(clients: tauri::State<ConnectedClients>) -> ServerInfo {
-    let lan_ip = get_lan_ip();
-    let count = *clients.lock().unwrap();
+fn get_server_info(
+    clients: tauri::State<ConnectedClients>,
+    pairing: tauri::State<Arc<PairingState>>,
+) -> ServerInfo {
     ServerInfo {
-        lan_ip,
+        lan_ip: get_lan_ip(),
         ws_port: WS_PORT,
         http_port: HTTP_PORT,
-        connected_clients: count,
+        connected_clients: clients.load(Ordering::SeqCst),
+        pairing_key: pairing::format_key(&pairing.key()),
     }
+}
+
+/// Issue a new pairing key. Every connected phone is disconnected and must scan the new QR code.
+#[tauri::command]
+fn reset_pairing(pairing: tauri::State<Arc<PairingState>>) -> String {
+    pairing::format_key(&pairing.regenerate())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let connected_clients: ConnectedClients = Arc::new(Mutex::new(0));
+    let connected_clients: ConnectedClients = Arc::new(AtomicUsize::new(0));
     let clients_for_ws = Arc::clone(&connected_clients);
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .manage(connected_clients)
         .setup(move |app| {
+            // ── Pairing key (persisted so paired phones survive restarts) ──
+            let key_path = app
+                .path()
+                .app_config_dir()
+                .ok()
+                .map(|dir| dir.join("pairing_key"));
+            let pairing = Arc::new(PairingState::load_or_create(key_path));
+            app.manage(Arc::clone(&pairing));
+
+            let mut origin_ports = vec![HTTP_PORT];
+            if cfg!(debug_assertions) {
+                origin_ports.push(MOBILE_DEV_PORT);
+            }
+            let ws_config = WsConfig {
+                clients: Arc::clone(&clients_for_ws),
+                pairing,
+                origin_ports,
+            };
+
             // ── Start WebSocket server in background ───────────────────────
             let rt = tokio::runtime::Runtime::new().unwrap();
-            let ws_clients = Arc::clone(&clients_for_ws);
             std::thread::spawn(move || {
                 rt.block_on(async move {
-                    if let Err(e) = ws_server::start_ws_server(WS_PORT, ws_clients).await {
+                    if let Err(e) = ws_server::start_ws_server(WS_PORT, ws_config).await {
                         eprintln!("[WS] Server error: {}", e);
                     }
                 });
@@ -127,7 +160,7 @@ pub fn run() {
 
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_server_info])
+        .invoke_handler(tauri::generate_handler![get_server_info, reset_pairing])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

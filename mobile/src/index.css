@@ -103,9 +103,12 @@ body {
   align-items: center;
   gap: 8px;
   padding: 6px 16px;
+  border: none;
   border-radius: var(--radius-pill);
+  font-family: inherit;
   font-size: 13px;
   font-weight: 500;
+  cursor: pointer;
 }
 
 .conn-badge.conn {
@@ -330,6 +333,20 @@ body {
   font-weight: 500;
   cursor: pointer;
   padding: 12px;
+}
+
+.connect-label {
+  align-self: flex-start;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--md-sys-color-on-surface-variant);
+  margin-bottom: -10px;
+}
+
+.connect-error {
+  font-size: 13px;
+  color: var(--md-sys-color-error);
+  text-align: center;
 }
 
 /* ══════════════════════════════════════════════════
@@ -577,6 +594,37 @@ body {
   background: rgba(108,99,255,0.1);
   border-color: rgba(108,99,255,0.25);
   color: var(--accent-light);
+}
+
+/* Sticky modifier row (Keyboard panel) */
+.modifier-row {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 7px;
+}
+
+.modifier-row .special-key-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  background: var(--md-sys-color-surface-container-high);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  color: var(--md-sys-color-on-surface);
+}
+
+/* Tapped once: applies to the next key only */
+.modifier-row .special-key-btn.mod-once {
+  background: var(--md-sys-color-primary-container);
+  border-color: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-primary-container);
+}
+
+/* Tapped twice: held down on the PC until tapped again */
+.modifier-row .special-key-btn.mod-locked {
+  background: var(--md-sys-color-primary);
+  border-color: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-primary);
 }
 
 .special-key-btn:active {

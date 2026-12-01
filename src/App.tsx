@@ -9,10 +9,13 @@ interface ServerInfo {
   ws_port: number;
   http_port: number;
   connected_clients: number;
+  /** Formatted as xxxx-xxxx-xxxx-xxxx */
+  pairing_key: string;
 }
 
 export default function App() {
   const [info, setInfo] = useState<ServerInfo | null>(null);
+  const [confirmReset, setConfirmReset] = useState(false);
 
   const fetchInfo = async () => {
     try {
@@ -32,6 +35,23 @@ export default function App() {
   const mobileUrl = info
     ? `http://${info.lan_ip}:${info.http_port}`
     : "Loading...";
+  // The phone reads the key from the fragment, which browsers never send to the server.
+  const pairingUrl = info ? `${mobileUrl}/#k=${info.pairing_key}` : "";
+
+  const resetPairing = async () => {
+    if (!confirmReset) {
+      setConfirmReset(true);
+      setTimeout(() => setConfirmReset(false), 4000);
+      return;
+    }
+    setConfirmReset(false);
+    try {
+      await invoke<string>("reset_pairing");
+      await fetchInfo();
+    } catch (e) {
+      console.error(e);
+    }
+  };
 
   return (
     <div className="app">
@@ -55,7 +75,7 @@ export default function App() {
           <div className="qr-wrapper">
             {info ? (
               <QRCode
-                value={mobileUrl}
+                value={pairingUrl}
                 size={160}
                 style={{ height: "auto", maxWidth: "100%", width: "100%" }}
                 viewBox="0 0 160 160"
@@ -65,7 +85,18 @@ export default function App() {
             )}
           </div>
           <span className="qr-url">{mobileUrl}</span>
+          <div className="pairing-row">
+            <span className="pairing-label">Pairing code</span>
+            <span className="pairing-code">{info?.pairing_key ?? "—"}</span>
+          </div>
           <span className="qr-hint">Open on your phone's browser — no app needed</span>
+          <button
+            id="btn-reset-pairing"
+            className={`reset-pairing-btn ${confirmReset ? "confirm" : ""}`}
+            onClick={resetPairing}
+          >
+            {confirmReset ? "Click again to disconnect all phones" : "Reset pairing"}
+          </button>
         </div>
 
         {/* Info Grid */}
@@ -109,7 +140,7 @@ export default function App() {
             </div>
             <div className="step">
               <span className="step-num">2</span>
-              <span>Scan the QR code above, or type <strong>{mobileUrl}</strong> in your phone's browser</span>
+              <span>Scan the QR code above. Or open <strong>{mobileUrl}</strong> in your phone's browser and enter the pairing code</span>
             </div>
             <div className="step">
               <span className="step-num">3</span>

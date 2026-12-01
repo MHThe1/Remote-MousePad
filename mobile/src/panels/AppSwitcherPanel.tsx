@@ -329,7 +329,7 @@ function WindowSwitcher() {
   const fetchWindows = () => { setLoading(true); ws.send({ type: "get_windows" }); };
 
   useEffect(() => {
-    const unsubscribe = ws.addMessageHandler((msg: any) => {
+    const unsubscribe = ws.addMessageHandler((msg) => {
       if (msg.type === "windows_list") { setWindows(msg.windows || []); setLoading(false); }
     });
     if (ws.connected) fetchWindows();
