@@ -151,7 +151,7 @@ export default function App() {
       </main>
 
       <footer className="footer">
-        MouseRemote v0.1.0 — Self-hosted wireless remote
+        MouseRemote v0.2.0 — Self-hosted wireless remote
       </footer>
     </div>
   );

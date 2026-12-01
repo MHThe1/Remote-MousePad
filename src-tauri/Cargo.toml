@@ -1,6 +1,6 @@
 [package]
 name = "mouse-remote"
-version = "0.1.0"
+version = "0.2.0"
 description = "MouseRemote — Self-hosted wireless remote mouse, keyboard & media controller"
 authors = ["MouseRemote"]
 edition = "2021"
