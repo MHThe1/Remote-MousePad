@@ -7,8 +7,9 @@ import KeyboardPanel from "./panels/KeyboardPanel";
 import MediaPanel from "./panels/MediaPanel";
 import PowerPanel from "./panels/PowerPanel";
 import AppSwitcherPanel from "./panels/AppSwitcherPanel";
-import { MousePointer2, Monitor, Keyboard, Music, Power, LayoutGrid, Mouse, Volume2, VolumeOff, Vibrate } from "lucide-react";
-import { hapticTabChange, hapticSuccess, hapticError, hapticTest, canVibrate, isIOS, getHapticAudio, setHapticAudio } from "./haptics";
+import SettingsSheet from "./SettingsSheet";
+import { MousePointer2, Monitor, Keyboard, Music, Power, LayoutGrid, Mouse, Settings as SettingsIcon } from "lucide-react";
+import { hapticTabChange, hapticSuccess, hapticError, hapticTap, hapticTest } from "./haptics";
 import "./index.css";
 
 type Panel = "touchpad" | "screen" | "keyboard" | "media" | "power" | "apps";
@@ -38,7 +39,7 @@ export default function App() {
   const [showConnect, setShowConnect] = useState(!initialKey);
   const [pairingKey, setPairingKey] = useState(initialKey ?? "");
   const [serverUrl, setServerUrl] = useState(initialServer);
-  const [audioHaptic, setAudioHaptic] = useState(getHapticAudio);
+  const [showSettings, setShowSettings] = useState(false);
 
   useEffect(() => {
     ws.setStatusChangeHandler((next, previous) => {
@@ -81,6 +82,8 @@ export default function App() {
         />
       )}
 
+      {showSettings && <SettingsSheet onClose={() => setShowSettings(false)} />}
+
       {/* Header */}
       <header className="mobile-header">
         <div className="mobile-logo">
@@ -96,27 +99,14 @@ export default function App() {
           <span className="conn-dot"></span>
           {STATUS_LABEL[status]}
         </button>
-        {/* Haptic / Audio indicator — tap to toggle on iOS, test on Android */}
         <button
-          id="btn-haptic-test"
-          className={`haptic-indicator ${isIOS && !audioHaptic ? "haptic-muted" : ""}`}
-          title={
-            canVibrate ? "Tap to test vibration" :
-              isIOS ? (audioHaptic ? "Tap sounds ON — tap to mute" : "Tap sounds OFF — tap to enable") :
-                "No haptic support"
-          }
-          onClick={() => {
-            if (isIOS) {
-              const next = !audioHaptic;
-              setHapticAudio(next);
-              setAudioHaptic(next);
-              if (next) hapticTest();
-            } else {
-              hapticTest();
-            }
-          }}
+          id="btn-settings"
+          className="header-icon-btn"
+          aria-label="Settings"
+          title="Settings"
+          onClick={() => { hapticTap(); setShowSettings(true); }}
         >
-          {canVibrate ? <Vibrate size={20} /> : isIOS ? (audioHaptic ? <Volume2 size={20} /> : <VolumeOff size={20} />) : ""}
+          <SettingsIcon size={20} />
         </button>
       </header>
 

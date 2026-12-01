@@ -25,8 +25,9 @@ export default defineConfig(async () => ({
         }
       : undefined,
     watch: {
-      // 3. tell Vite to ignore watching `src-tauri`
-      ignored: ["**/src-tauri/**"],
+      // 3. tell Vite to ignore watching `src-tauri`, and the phone app (its own Vite project):
+      //    rebuilding mobile/dist while this dev server runs crashed it with EBUSY on Windows
+      ignored: ["**/src-tauri/**", "**/mobile/**"],
     },
   },
 }));

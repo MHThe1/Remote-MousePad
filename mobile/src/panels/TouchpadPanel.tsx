@@ -3,11 +3,15 @@ import { ws } from "../ws";
 import { Keyboard, Hand, MousePointerClick, ChevronUp, ChevronDown, Disc } from "lucide-react";
 import { hapticTap, hapticRightClick, hapticScroll } from "../haptics";
 import { Accumulator, scrollButtonDelta, twoFingerScrollUnits } from "../lib/scroll";
+import { pointerGain } from "../lib/pointer";
+import { settingsStore } from "../lib/settings";
+import { useSettings } from "../lib/useSettings";
 
 export default function TouchpadPanel() {
   const [showKeyboard, setShowKeyboard] = useState(false);
   const [textInput, setTextInput] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
+  const { tapToClick } = useSettings(); // only for the hint text; handlers read the store
 
   const lastTouch = useRef<{ x: number; y: number } | null>(null);
   const touchStartTime = useRef(0);
@@ -15,6 +19,7 @@ export default function TouchpadPanel() {
   const isTwoFinger = useRef(false);
   const lastTwoFingerY = useRef<number | null>(null);
   const isDragging = useRef(false);
+  const lastMoveTime = useRef(0); // for finger speed (acceleration)
   // Carry sub-pixel movement between touch events so slow, precise moves aren't lost.
   const [acc] = useState(() => ({
     x: new Accumulator(),
@@ -79,7 +84,6 @@ export default function TouchpadPanel() {
     setShowKeyboard((prev) => !prev);
   };
 
-  const SENSITIVITY = 1.8;
   const TAP_MAX_MOVE = 8;
   const TAP_MAX_TIME = 200;
 
@@ -91,6 +95,7 @@ export default function TouchpadPanel() {
       const t = e.targetTouches[0];
       lastTouch.current = { x: t.clientX, y: t.clientY };
       touchStartPos.current = { x: t.clientX, y: t.clientY };
+      lastMoveTime.current = e.timeStamp;
       isTwoFinger.current = false;
       lastTwoFingerY.current = null;
       acc.x.reset();
@@ -111,7 +116,10 @@ export default function TouchpadPanel() {
       // Two-finger scroll
       const avgY = (e.targetTouches[0].clientY + e.targetTouches[1].clientY) / 2;
       if (lastTwoFingerY.current !== null) {
-        const units = acc.scroll.take(twoFingerScrollUnits(lastTwoFingerY.current, avgY));
+        const { scrollSpeed, naturalScroll } = settingsStore.get();
+        const units = acc.scroll.take(
+          twoFingerScrollUnits(lastTwoFingerY.current, avgY, { speed: scrollSpeed, natural: naturalScroll }),
+        );
         if (units !== 0) {
           ws.send({ type: "scroll", dx: 0, dy: units });
         }
@@ -123,13 +131,18 @@ export default function TouchpadPanel() {
     if (e.targetTouches.length === 1 && !isTwoFinger.current) {
       const t = e.targetTouches[0];
       if (lastTouch.current) {
-        const dx = acc.x.take((t.clientX - lastTouch.current.x) * SENSITIVITY);
-        const dy = acc.y.take((t.clientY - lastTouch.current.y) * SENSITIVITY);
+        const rawDx = t.clientX - lastTouch.current.x;
+        const rawDy = t.clientY - lastTouch.current.y;
+        const elapsedMs = Math.max(4, e.timeStamp - lastMoveTime.current);
+        const gain = pointerGain(Math.hypot(rawDx, rawDy) / elapsedMs, settingsStore.get());
+        const dx = acc.x.take(rawDx * gain);
+        const dy = acc.y.take(rawDy * gain);
         if (dx !== 0 || dy !== 0) {
           ws.send({ type: "mouse_move", dx, dy });
         }
       }
       lastTouch.current = { x: t.clientX, y: t.clientY };
+      lastMoveTime.current = e.timeStamp;
     }
   }, [acc]);
 
@@ -143,7 +156,7 @@ export default function TouchpadPanel() {
     }
 
     const elapsed = Date.now() - touchStartTime.current;
-    if (touchStartPos.current && lastTouch.current && elapsed < TAP_MAX_TIME) {
+    if (settingsStore.get().tapToClick && touchStartPos.current && lastTouch.current && elapsed < TAP_MAX_TIME) {
       const dx = Math.abs(lastTouch.current.x - touchStartPos.current.x);
       const dy = Math.abs(lastTouch.current.y - touchStartPos.current.y);
       if (dx < TAP_MAX_MOVE && dy < TAP_MAX_MOVE) {
@@ -210,7 +223,9 @@ export default function TouchpadPanel() {
           <div className="touchpad-hint">
             <span className="touchpad-icon"><Hand size={32} strokeWidth={1.5} /></span>
             <p>Drag to move cursor</p>
-            <p className="sub">Tap = left click · 2 fingers = scroll</p>
+            <p className="sub">
+              {tapToClick ? "Tap = left click · 2 fingers = scroll" : "2 fingers = scroll · click with the buttons"}
+            </p>
           </div>
         </div>
       </div>

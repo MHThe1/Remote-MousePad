@@ -9,6 +9,12 @@
  * they won't. The only web-accessible alternative is audio feedback.
  */
 
+import { settingsStore } from "./lib/settings";
+
+type WebkitWindow = Window & { webkitAudioContext?: typeof AudioContext };
+const webkitAudioContext = () =>
+  typeof window === "undefined" ? undefined : (window as WebkitWindow).webkitAudioContext;
+
 /* ── Capability detection ─────────────────────────────────────── */
 export const canVibrate =
   typeof navigator !== "undefined" &&
@@ -18,35 +24,21 @@ export const canVibrate =
 export const isIOS =
   typeof navigator !== "undefined" &&
   /iPad|iPhone|iPod/.test(navigator.userAgent) &&
-  !(window as any).MSStream;
+  !("MSStream" in window);
 
-/* ── User preference (persisted) ─────────────────────────────── */
-const PREF_KEY = "mr_haptic_audio";
-
-function getAudioPref(): boolean {
-  try { return localStorage.getItem(PREF_KEY) !== "off"; } catch { return true; }
-}
-function setAudioPref(v: boolean): void {
-  try { localStorage.setItem(PREF_KEY, v ? "on" : "off"); } catch {}
-}
-
-let audioEnabled = getAudioPref();
-export function setHapticAudio(v: boolean): void {
-  audioEnabled = v;
-  setAudioPref(v);
-}
-export function getHapticAudio(): boolean { return audioEnabled; }
+/* ── User preference: the "Vibration / Click sounds" setting ──── */
+const enabled = () => settingsStore.get().feedback;
 
 /* ── Web Audio click engine ───────────────────────────────────── */
 let _ctx: AudioContext | null = null;
 
 function getCtx(): AudioContext | null {
-  if (!audioEnabled) return null;
-  if (typeof AudioContext === "undefined" &&
-      typeof (window as any).webkitAudioContext === "undefined") return null;
+  if (!enabled()) return null;
+  const Ctx = typeof AudioContext !== "undefined" ? AudioContext : webkitAudioContext();
+  if (!Ctx) return null;
   if (!_ctx) {
     try {
-      _ctx = new (AudioContext || (window as any).webkitAudioContext)();
+      _ctx = new Ctx();
     } catch { return null; }
   }
   // Resume if suspended (required after user gesture on iOS)
@@ -93,6 +85,7 @@ function vibrate(pattern: number | number[]): void {
  * @param vol           Audio click volume for iOS (0–1)
  */
 function feedback(vibePattern: number | number[], freq = 800, vol = 0.12): void {
+  if (!enabled()) return;
   if (canVibrate) {
     vibrate(vibePattern);
   } else {
@@ -162,6 +155,7 @@ export const hapticTabChange  = () => feedback(35, 950, 0.08);
  * Returns true if any feedback method is available.
  */
 export function hapticTest(): boolean {
+  if (!enabled()) return false;
   const ctx = getCtx(); // prime the AudioContext
   if (canVibrate) {
     vibrate(80);
@@ -178,5 +172,5 @@ export function hapticTest(): boolean {
 
 export const hapticSupported = canVibrate || (
   typeof AudioContext !== "undefined" ||
-  typeof (window as any).webkitAudioContext !== "undefined"
+  webkitAudioContext() !== undefined
 );

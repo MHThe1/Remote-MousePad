@@ -11,6 +11,8 @@ import {
 } from "../haptics";
 import { scrollButtonDelta } from "../lib/scroll";
 import { parseFrame } from "../lib/frames";
+import { settingsStore } from "../lib/settings";
+import { useSettings } from "../lib/useSettings";
 
 /* ── Types ──────────────────────────────────────────────────── */
 interface PCDimensions { width: number; height: number; }
@@ -85,6 +87,9 @@ export default function ScreenPanel() {
   const [pip, setPip]                   = useState(false);
   const [pipPos, setPipPos]             = useState({ x: 16, y: 16 });
   const [zoom, setZoom]                 = useState(1); // React state for zoom (for slider + badge)
+  const { streamQuality } = useSettings();
+  const activeMonitorRef  = useRef(0);
+  const appliedQuality    = useRef(streamQuality);
 
   /* ── Refs for zero-re-render pan/zoom ────────────────────── */
   // z = current user zoom (1 = fit-to-screen); baseScale = containerW/naturalW
@@ -209,9 +214,20 @@ export default function ScreenPanel() {
   }, [recalcBase]);
 
   /* ── WebSocket ───────────────────────────────────────────── */
+  /* Start streaming a monitor at the quality chosen in Settings. Frames still in flight from a
+     previous stream are dropped until the new stream's screen_info arrives. */
+  const startStream = useCallback((monitorIndex: number) => {
+    streamIdRef.current = null;
+    ws.send({
+      type: "start_screen_stream",
+      monitor_index: monitorIndex,
+      quality: settingsStore.get().streamQuality,
+    });
+  }, []);
+
   useEffect(() => {
     ws.send({ type: "get_monitors" });
-    ws.send({ type: "start_screen_stream", monitor_index: 0 });
+    startStream(0);
     const removeJson = ws.addMessageHandler((msg) => {
       if (msg.type === "monitors_list") setMonitors(msg.monitors || []);
       else if (msg.type === "screen_info") {
@@ -261,7 +277,15 @@ export default function ScreenPanel() {
       releaseFrame(lastFrameRef.current);
       lastFrameRef.current = null;
     };
-  }, [recalcBase]);
+  }, [recalcBase, startStream]);
+
+  /* Quality changed in Settings while streaming: restart the stream once at the new size. */
+  useEffect(() => {
+    if (appliedQuality.current === streamQuality) return;
+    appliedQuality.current = streamQuality;
+    ws.send({ type: "stop_screen_stream" });
+    startStream(activeMonitorRef.current);
+  }, [streamQuality, startStream]);
 
   /* ── Monitor switching ───────────────────────────────────── */
   const switchMonitor = (idx: number) => {
@@ -271,9 +295,9 @@ export default function ScreenPanel() {
     transformRef.current = { z: 1, x: 0, y: 0, baseScale: base };
     recalcBase();
     setZoom(1);
-    streamIdRef.current = null; // drop frames still in flight from the old monitor
+    activeMonitorRef.current = idx;
     ws.send({ type: "stop_screen_stream" });
-    ws.send({ type: "start_screen_stream", monitor_index: idx });
+    startStream(idx);
   };
 
   /* ── Click mode — separate from the trigger buttons ─────── */

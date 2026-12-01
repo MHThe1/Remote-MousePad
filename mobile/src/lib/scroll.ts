@@ -30,7 +30,14 @@ export function scrollButtonDelta(direction: "up" | "down"): number {
   return (direction === "down" ? 1 : -1) * BUTTON_NOTCHES * WHEEL_NOTCH;
 }
 
-/** Natural scrolling: content follows the fingers, so moving them up scrolls down. */
-export function twoFingerScrollUnits(prevY: number, currY: number): number {
-  return (prevY - currY) * SCROLL_UNITS_PER_PX;
+/**
+ * Wheel units for a two-finger move. Natural scrolling (the default): content follows the
+ * fingers, so moving them up scrolls down. `speed` multiplies the result.
+ */
+export function twoFingerScrollUnits(
+  prevY: number,
+  currY: number,
+  { speed = 1, natural = true }: { speed?: number; natural?: boolean } = {},
+): number {
+  return (prevY - currY) * SCROLL_UNITS_PER_PX * speed * (natural ? 1 : -1);
 }

@@ -160,7 +160,7 @@ async fn handle_connection(
                             }
                         };
                         match cmd {
-                            RemoteCommand::StartScreenStream { monitor_index } => {
+                            RemoteCommand::StartScreenStream { monitor_index, quality } => {
                                 let token = streams.start();
                                 let flow = Arc::new(FlowControl::new(MAX_IN_FLIGHT));
                                 stream_flow = Some((wire_stream_id(token), Arc::clone(&flow)));
@@ -170,6 +170,7 @@ async fn handle_connection(
                                     flow,
                                     tx: tx.clone(),
                                     monitor_index,
+                                    quality,
                                     streamed_monitor: Arc::clone(&streamed_monitor),
                                 });
                             }

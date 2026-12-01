@@ -9,6 +9,7 @@ A self-hosted, open-source alternative to Remote Mouse. Control your PC wireless
 - 🎵 **Media Control** — Play/Pause, Next/Prev track, Volume, Mute
 - ⚡ **Power Panel** — Sleep, Lock, Restart, Shutdown (with confirmation)
 - 🪟 **App Switcher** — List + focus any open window on your PC
+- ⚙️ **Settings** — Pointer speed, acceleration, tap to click, scroll speed and direction, screen quality, vibration / click sounds (saved per phone)
 
 ## Architecture
 

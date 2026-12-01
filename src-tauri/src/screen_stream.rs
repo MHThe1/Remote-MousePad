@@ -18,15 +18,44 @@ use tokio_tungstenite::tungstenite::Message;
 pub const FRAME_KIND_JPEG: u8 = 1;
 /// Frames the server may send before the phone acknowledges one.
 pub const MAX_IN_FLIGHT: u32 = 2;
-/// Frames are scaled down to this width (about 30-60 KB per JPEG).
-const MAX_WIDTH: u32 = 960;
-const JPEG_QUALITY: u8 = 50;
 /// Frame rate cap (~30 fps).
 const MIN_FRAME_INTERVAL: Duration = Duration::from_millis(33);
 /// How often to look for changes while the screen is static.
 const IDLE_POLL: Duration = Duration::from_millis(100);
 /// How long to wait for an ack before re-checking whether the stream was stopped.
 const CREDIT_WAIT: Duration = Duration::from_millis(200);
+
+/// Frame size and JPEG quality for the Screen tab, chosen in the phone's settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StreamQuality {
+    /// Smaller frames for weak Wi-Fi.
+    Saver,
+    /// The original setting: 960 px wide at JPEG quality 50 (about 30-60 KB per frame).
+    #[default]
+    Balanced,
+    /// Larger, cleaner frames so zooming in stays readable; uses more bandwidth.
+    Sharp,
+}
+
+impl StreamQuality {
+    /// Frames wider than this are scaled down (never up).
+    pub fn max_width(self) -> u32 {
+        match self {
+            StreamQuality::Saver => 640,
+            StreamQuality::Balanced => 960,
+            StreamQuality::Sharp => 1600,
+        }
+    }
+
+    pub fn jpeg_quality(self) -> u8 {
+        match self {
+            StreamQuality::Saver => 40,
+            StreamQuality::Balanced => 50,
+            StreamQuality::Sharp => 70,
+        }
+    }
+}
 
 /// Each `start()` returns a token; only the stream holding the latest token keeps running.
 #[derive(Default)]
@@ -133,6 +162,7 @@ pub struct CaptureStream {
     pub flow: Arc<FlowControl>,
     pub tx: mpsc::Sender<Message>,
     pub monitor_index: usize,
+    pub quality: StreamQuality,
     /// Where absolute mouse moves from the phone are mapped to.
     pub streamed_monitor: Arc<Mutex<Option<MonitorRect>>>,
 }
@@ -179,7 +209,7 @@ fn capture_loop(s: CaptureStream) {
     if s.tx.blocking_send(Message::Text(info.to_string().into())).is_err() {
         return;
     }
-    println!("[Stream] Started stream {} (monitor {})", stream_id, idx);
+    println!("[Stream] Started stream {} (monitor {}, {:?})", stream_id, idx, s.quality);
 
     let mut monitor = monitor;
     let frames = FrameLoop {
@@ -188,6 +218,7 @@ fn capture_loop(s: CaptureStream) {
         flow: s.flow,
         tx: s.tx,
         stream_id,
+        quality: s.quality,
     };
     stream_frames(&mut monitor, &frames);
     println!("[Stream] Stopped stream {}", stream_id);
@@ -211,6 +242,7 @@ pub struct FrameLoop {
     pub flow: Arc<FlowControl>,
     pub tx: mpsc::Sender<Message>,
     pub stream_id: u32,
+    pub quality: StreamQuality,
 }
 
 impl FrameLoop {
@@ -277,7 +309,7 @@ fn next_changed_frame(
             std::thread::sleep(IDLE_POLL);
             continue;
         }
-        match encode_frame(&image, MAX_WIDTH, JPEG_QUALITY) {
+        match encode_frame(&image, f.quality.max_width(), f.quality.jpeg_quality()) {
             Ok(jpeg) => {
                 detector.remember(image.into_raw());
                 return f.active().then_some(jpeg);
@@ -406,6 +438,13 @@ mod tests {
         changing: bool,
         captures: u8,
         delay: Duration,
+        size: (u32, u32),
+    }
+
+    impl FakeScreen {
+        fn new(changing: bool) -> Self {
+            Self { changing, captures: 0, delay: Duration::ZERO, size: (16, 9) }
+        }
     }
 
     impl FrameSource for FakeScreen {
@@ -415,7 +454,7 @@ mod tests {
                 self.captures = self.captures.wrapping_add(1);
             }
             let shade = self.captures;
-            Ok(RgbaImage::from_pixel(16, 9, image::Rgba([shade, 0, 0, 255])))
+            Ok(RgbaImage::from_pixel(self.size.0, self.size.1, image::Rgba([shade, 0, 0, 255])))
         }
     }
 
@@ -427,10 +466,14 @@ mod tests {
     }
 
     fn run(changing: bool) -> Harness {
-        run_screen(FakeScreen { changing, captures: 0, delay: Duration::ZERO })
+        run_screen(FakeScreen::new(changing))
     }
 
-    fn run_screen(mut screen: FakeScreen) -> Harness {
+    fn run_screen(screen: FakeScreen) -> Harness {
+        run_with_quality(screen, StreamQuality::Balanced)
+    }
+
+    fn run_with_quality(mut screen: FakeScreen, quality: StreamQuality) -> Harness {
         let streams = Arc::new(StreamControl::default());
         let token = streams.start();
         let flow = Arc::new(FlowControl::new(MAX_IN_FLIGHT));
@@ -441,6 +484,7 @@ mod tests {
             flow: Arc::clone(&flow),
             tx,
             stream_id: 42,
+            quality,
         };
         let thread = std::thread::spawn(move || stream_frames(&mut screen, &frames));
         Harness { streams, flow, rx, thread }
@@ -458,6 +502,19 @@ mod tests {
             }
         }
         frames
+    }
+
+    /// Wait for the first frame, failing the test if none arrives within `timeout`.
+    fn first_frame(rx: &mut mpsc::Receiver<Message>, timeout: Duration) -> Vec<u8> {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            match rx.try_recv() {
+                Ok(Message::Binary(data)) => return data.to_vec(),
+                Ok(_) => {}
+                Err(_) => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+        panic!("no frame within {timeout:?}");
     }
 
     fn stop(h: Harness) {
@@ -521,7 +578,7 @@ mod tests {
     #[test]
     fn the_frame_cap_overlaps_slow_captures_instead_of_adding_to_them() {
         // 60 ms per capture: ~16 fps if the 33 ms cap overlaps it, ~11 fps if it's added on.
-        let mut h = run_screen(FakeScreen { changing: true, captures: 0, delay: Duration::from_millis(60) });
+        let mut h = run_screen(FakeScreen { delay: Duration::from_millis(60), ..FakeScreen::new(true) });
         let frames = frames_with_instant_acks(&mut h, Duration::from_secs(1));
         assert!(frames >= 14, "only {frames} frames in 1 s");
         stop(h);
@@ -533,6 +590,31 @@ mod tests {
         let frames = frames_with_instant_acks(&mut h, Duration::from_secs(1));
         assert!((25..=32).contains(&frames), "{frames} frames in 1 s");
         stop(h);
+    }
+
+    #[test]
+    fn balanced_quality_is_the_original_960px_at_50() {
+        assert_eq!(StreamQuality::default(), StreamQuality::Balanced);
+        assert_eq!((StreamQuality::Balanced.max_width(), StreamQuality::Balanced.jpeg_quality()), (960, 50));
+    }
+
+    #[test]
+    fn saver_is_smaller_and_sharp_is_larger_than_balanced() {
+        assert_eq!((StreamQuality::Saver.max_width(), StreamQuality::Saver.jpeg_quality()), (640, 40));
+        assert_eq!((StreamQuality::Sharp.max_width(), StreamQuality::Sharp.jpeg_quality()), (1600, 70));
+    }
+
+    #[test]
+    fn frames_use_the_requested_quality() {
+        for (quality, width) in [(StreamQuality::Saver, 640), (StreamQuality::Sharp, 1600)] {
+            let screen = FakeScreen { size: (1920, 1080), ..FakeScreen::new(true) };
+            let mut h = run_with_quality(screen, quality);
+            // Full-HD frames take ~1 s to scale and encode in unoptimised test builds.
+            let frame = first_frame(&mut h.rx, Duration::from_secs(10));
+            let decoded = image::load_from_memory(&frame[5..]).unwrap();
+            assert_eq!(decoded.width(), width, "{quality:?}");
+            stop(h);
+        }
     }
 
     #[test]

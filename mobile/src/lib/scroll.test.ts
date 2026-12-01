@@ -46,3 +46,16 @@ test("two-finger scroll is natural: fingers moving up scroll the page down", () 
   assert.equal(twoFingerScrollUnits(100, 90), 10 * SCROLL_UNITS_PER_PX);
   assert.equal(twoFingerScrollUnits(90, 100), -10 * SCROLL_UNITS_PER_PX);
 });
+
+test("scroll speed multiplies the two-finger scroll", () => {
+  assert.equal(twoFingerScrollUnits(100, 90, { speed: 2 }), 20 * SCROLL_UNITS_PER_PX);
+  assert.equal(twoFingerScrollUnits(100, 90, { speed: 0.5 }), 5 * SCROLL_UNITS_PER_PX);
+});
+
+test("turning natural scrolling off reverses the direction", () => {
+  assert.equal(twoFingerScrollUnits(100, 90, { natural: false }), -10 * SCROLL_UNITS_PER_PX);
+});
+
+test("no options keeps the original behaviour", () => {
+  assert.equal(twoFingerScrollUnits(100, 90, {}), twoFingerScrollUnits(100, 90));
+});

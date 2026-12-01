@@ -1,6 +1,7 @@
 use enigo::{
     Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Settings,
 };
+use crate::screen_stream::StreamQuality;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
@@ -29,6 +30,8 @@ pub enum RemoteCommand {
     StartScreenStream {
         #[serde(default)]
         monitor_index: usize,
+        #[serde(default)]
+        quality: StreamQuality,
     },
     StopScreenStream,
     /// The phone has drawn a frame of stream `stream_id` and can take another.
@@ -503,16 +506,33 @@ mod tests {
     fn start_screen_stream_parses_with_and_without_monitor_index() {
         assert!(matches!(
             parse(r#"{"type":"start_screen_stream"}"#),
-            RemoteCommand::StartScreenStream { monitor_index: 0 }
+            RemoteCommand::StartScreenStream { monitor_index: 0, .. }
         ));
         // Whitespace after the colon used to defeat the old substring match.
         assert!(matches!(
             parse(r#"{"type": "start_screen_stream", "monitor_index": 2}"#),
-            RemoteCommand::StartScreenStream { monitor_index: 2 }
+            RemoteCommand::StartScreenStream { monitor_index: 2, .. }
         ));
         assert!(matches!(
             parse(r#"{"type":"stop_screen_stream"}"#),
             RemoteCommand::StopScreenStream
+        ));
+    }
+
+    #[test]
+    fn start_screen_stream_carries_the_quality_and_defaults_to_balanced() {
+        use crate::screen_stream::StreamQuality;
+        assert!(matches!(
+            parse(r#"{"type":"start_screen_stream","monitor_index":1,"quality":"sharp"}"#),
+            RemoteCommand::StartScreenStream { monitor_index: 1, quality: StreamQuality::Sharp }
+        ));
+        assert!(matches!(
+            parse(r#"{"type":"start_screen_stream","quality":"saver"}"#),
+            RemoteCommand::StartScreenStream { quality: StreamQuality::Saver, .. }
+        ));
+        assert!(matches!(
+            parse(r#"{"type":"start_screen_stream"}"#),
+            RemoteCommand::StartScreenStream { quality: StreamQuality::Balanced, .. }
         ));
     }
 
