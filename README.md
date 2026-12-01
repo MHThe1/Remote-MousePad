@@ -33,13 +33,26 @@ The phone opens `http://<PC-IP>:9000` in any browser — no app install needed.
 ```bash
 # Install dependencies
 npm install
+npm --prefix mobile install
 
-# Build the mobile PWA
-cd mobile && npm install && npm run build && cd ..
-
-# Run the Tauri desktop app (dev mode)
+# Run the Tauri desktop app (dev mode) — builds the phone UI first
 npm run tauri dev
+
+# Run the tests
+cd src-tauri && cargo test && cd ..
+npm --prefix mobile test
 ```
+
+### Building an installer
+
+```bash
+npm run tauri build
+```
+
+The installers land in `src-tauri/target/release/bundle/`. The phone UI is compiled into
+`mouse-remote.exe`, so the installed app needs no extra files. In dev mode the server reads
+`mobile/dist` from disk instead, so after `npm run build:mobile` a phone reload picks up the
+change without restarting the app.
 
 ### Usage
 
@@ -67,7 +80,7 @@ MouseRemote/
 │       ├── lib.rs          # Tauri app entry
 │       ├── ws_server.rs    # WebSocket server (port 9001)
 │       ├── pairing.rs      # Pairing key + Origin checks
-│       ├── http_server.rs  # HTTP server for mobile PWA (port 9000)
+│       ├── http_server.rs  # Serves the phone UI built into the .exe (port 9000)
 │       ├── input_handler.rs # Mouse/keyboard/media/power via enigo
 │       └── window_manager.rs # Windows EnumWindows API
 └── mobile/                 # Mobile PWA (React + Vite)

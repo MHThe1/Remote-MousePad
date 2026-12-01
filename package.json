@@ -8,8 +8,8 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
-    "dev:mobile": "cd mobile && npm run dev",
-    "build:mobile": "cd mobile && npm run build && xcopy /E /I /Y mobile\\dist ..\\src-tauri\\target\\mobile 2>nul || echo \"Mobile built\""
+    "dev:mobile": "npm --prefix mobile run dev",
+    "build:mobile": "npm --prefix mobile run build"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",
