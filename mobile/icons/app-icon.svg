@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Source for the home screen icons in public/ (run generate-icons.ps1 after editing).
+       Full-bleed square: iOS and Android apply their own rounded mask. The glyph (Lucide
+       "mouse", same as the in-app logo) stays well inside the central safe zone that
+       Android maskable icons require. Colours: Material primary / on-primary. -->
+  <rect width="512" height="512" fill="#D0BCFF"/>
+  <g fill="none" stroke="#381E72" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"
+     transform="translate(256 256) scale(12.8) translate(-12 -12)">
+    <rect x="5" y="2" width="14" height="20" rx="7"/>
+    <path d="M12 6v4"/>
+  </g>
+</svg>
