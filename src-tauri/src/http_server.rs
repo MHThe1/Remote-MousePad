@@ -3,12 +3,59 @@
 //! the folder from disk at runtime instead (rust-embed's default), so rebuilding the phone UI
 //! doesn't require recompiling the app.
 
+use crate::pairing::{discovery_origin, format_key, PairingState};
 use axum::body::Body;
-use axum::http::{header, Response, StatusCode, Uri};
+use axum::extract::State;
+use axum::http::{header, HeaderMap, Response, StatusCode, Uri};
+use axum::routing::get;
 use axum::Router;
 use rust_embed::RustEmbed;
 use std::borrow::Cow;
 use std::net::SocketAddr;
+use std::sync::Arc;
+
+/// What `/api/hello` tells phones: lets them find this PC on the network and pair with it.
+#[derive(Clone)]
+pub struct Hello {
+    pub name: String,
+    pub pairing: Arc<PairingState>,
+    pub ws_port: u16,
+    /// Ports a remote page may be served from (see `discovery_origin`).
+    pub origin_ports: Vec<u16>,
+}
+
+/// Name shown to phones in the list of PCs.
+pub fn computer_name() -> String {
+    std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_else(|_| "This PC".to_string())
+}
+
+/// JSON answer to `/api/hello`. Pairing needs no confirmation: any MouseRemote remote on the
+/// local network gets the key. Websites can't read it (no CORS header for them).
+pub fn hello_response(origin: Option<&str>, hello: &Hello) -> Response<Body> {
+    let body = serde_json::json!({
+        "app": "MouseRemote",
+        "version": env!("CARGO_PKG_VERSION"),
+        "name": hello.name,
+        "ws_port": hello.ws_port,
+        "key": format_key(&hello.pairing.key()),
+    });
+    let mut resp = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::CACHE_CONTROL, "no-store")
+        .header(header::VARY, "Origin");
+    if let Some(allowed) = discovery_origin(origin, &hello.origin_ports) {
+        resp = resp.header(header::ACCESS_CONTROL_ALLOW_ORIGIN, allowed);
+    }
+    resp.body(Body::from(body.to_string())).unwrap()
+}
+
+async fn serve_hello(State(hello): State<Hello>, headers: HeaderMap) -> Response<Body> {
+    let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
+    hello_response(origin, &hello)
+}
 
 #[derive(RustEmbed)]
 #[folder = "../mobile/dist/"]
@@ -75,12 +122,15 @@ async fn serve_asset(uri: Uri) -> Response<Body> {
     asset_response(uri.path(), |p| MobileAssets::get(p).map(|f| f.data))
 }
 
-pub async fn start_http_server(port: u16) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+pub async fn start_http_server(port: u16, hello: Hello) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if MobileAssets::get("index.html").is_none() {
         eprintln!("[HTTP] Phone UI is missing: run `npm run build` in mobile/ and rebuild");
     }
 
-    let app = Router::new().fallback(serve_asset);
+    let app = Router::new()
+        .route("/api/hello", get(serve_hello))
+        .with_state(hello)
+        .fallback(serve_asset);
 
     let addr = SocketAddr::from(([0, 0, 0, 0], port));
     println!("[HTTP] Mobile PWA available at http://0.0.0.0:{}", port);
@@ -116,6 +166,41 @@ mod tests {
     async fn body_text(resp: Response<Body>) -> String {
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         String::from_utf8(bytes.to_vec()).unwrap()
+    }
+
+    fn test_hello() -> Hello {
+        Hello {
+            name: "DESKTOP-TEST".into(),
+            pairing: Arc::new(PairingState::load_or_create(None)),
+            ws_port: 9001,
+            origin_ports: vec![9000],
+        }
+    }
+
+    #[tokio::test]
+    async fn hello_returns_the_name_key_and_port_uncached() {
+        let hello = test_hello();
+        let resp = hello_response(None, &hello);
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(header_value(&resp, header::CONTENT_TYPE).starts_with("application/json"));
+        assert_eq!(header_value(&resp, header::CACHE_CONTROL), "no-store");
+        let json: serde_json::Value = serde_json::from_str(&body_text(resp).await).unwrap();
+        assert_eq!(json["app"], "MouseRemote");
+        assert_eq!(json["name"], "DESKTOP-TEST");
+        assert_eq!(json["ws_port"], 9001);
+        assert_eq!(json["key"], format_key(&hello.pairing.key()));
+    }
+
+    #[test]
+    fn hello_is_shared_with_remote_pages_on_the_network() {
+        let resp = hello_response(Some("http://192.168.0.20:9000"), &test_hello());
+        assert_eq!(header_value(&resp, header::ACCESS_CONTROL_ALLOW_ORIGIN), "http://192.168.0.20:9000");
+    }
+
+    #[test]
+    fn hello_is_not_shared_with_websites() {
+        let resp = hello_response(Some("https://evil.example"), &test_hello());
+        assert_eq!(header_value(&resp, header::ACCESS_CONTROL_ALLOW_ORIGIN), "");
     }
 
     #[test]

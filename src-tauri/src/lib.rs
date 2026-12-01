@@ -113,6 +113,12 @@ pub fn run() {
             if cfg!(debug_assertions) {
                 origin_ports.push(MOBILE_DEV_PORT);
             }
+            let hello = http_server::Hello {
+                name: http_server::computer_name(),
+                pairing: Arc::clone(&pairing),
+                ws_port: WS_PORT,
+                origin_ports: origin_ports.clone(),
+            };
             let ws_config = WsConfig {
                 clients: Arc::clone(&clients_for_ws),
                 pairing,
@@ -133,7 +139,7 @@ pub fn run() {
             let rt2 = tokio::runtime::Runtime::new().unwrap();
             std::thread::spawn(move || {
                 rt2.block_on(async move {
-                    if let Err(e) = http_server::start_http_server(HTTP_PORT).await {
+                    if let Err(e) = http_server::start_http_server(HTTP_PORT, hello).await {
                         eprintln!("[HTTP] Server error: {}", e);
                     }
                 });

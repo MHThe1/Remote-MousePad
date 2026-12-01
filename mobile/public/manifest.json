@@ -2,11 +2,11 @@
   "name": "MouseRemote",
   "short_name": "MouseRemote",
   "description": "Control your PC wirelessly",
-  "start_url": "/",
+  "scope": "/",
   "display": "standalone",
-  "background_color": "#0d0d14",
-  "theme_color": "#6c63ff",
   "orientation": "portrait",
+  "background_color": "#141218",
+  "theme_color": "#1D1B20",
   "icons": [
     {
       "src": "/icon-192.png",

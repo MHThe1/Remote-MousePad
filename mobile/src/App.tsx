@@ -1,6 +1,11 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { ws, type ConnStatus } from "./ws";
-import { buildWsUrl, defaultServerUrl, loadKey, saveKey, takeKeyFromLocation } from "./lib/pairing";
+import { buildWsUrl, keyFromHash, showKeyInAddress } from "./lib/pairing";
+import {
+  chooseStartTarget, fetchHello, helloFromServingPc, loadSavedPc, parseHello, savePc, scanForPcs,
+  subnetHosts, wsAddress, type FoundPc, type PcTarget,
+} from "./lib/discovery";
+import InstallHint from "./InstallHint";
 import TouchpadPanel from "./panels/TouchpadPanel";
 import ScreenPanel from "./panels/ScreenPanel";
 import KeyboardPanel from "./panels/KeyboardPanel";
@@ -8,7 +13,7 @@ import MediaPanel from "./panels/MediaPanel";
 import PowerPanel from "./panels/PowerPanel";
 import AppSwitcherPanel from "./panels/AppSwitcherPanel";
 import SettingsSheet from "./SettingsSheet";
-import { MousePointer2, Monitor, Keyboard, Music, Power, LayoutGrid, Mouse, Settings as SettingsIcon } from "lucide-react";
+import { MousePointer2, Monitor, Keyboard, Music, Power, LayoutGrid, Mouse, Settings as SettingsIcon, RefreshCw, Loader2 } from "lucide-react";
 import { hapticTabChange, hapticSuccess, hapticError, hapticTap, hapticTest } from "./haptics";
 import "./index.css";
 
@@ -29,44 +34,82 @@ const STATUS_LABEL: Record<ConnStatus, string> = {
   unauthorized: "Not paired",
 };
 
-// The desktop QR code opens this page with #k=<pairing key>; remember it and clean the URL.
-const initialKey = takeKeyFromLocation() ?? loadKey();
-const initialServer = defaultServerUrl();
+// Which PC to connect to: a fresh QR scan (#k=), else the PC used last time, else the key in a
+// home screen icon's address (?k=). If none, the PC that served this page pairs us automatically.
+const servingHost = window.location.hostname;
+const startTarget = chooseStartTarget({
+  hashKey: keyFromHash(window.location.hash),
+  queryKey: new URLSearchParams(window.location.search).get("k"),
+  saved: loadSavedPc(),
+  servingHost,
+});
 
 export default function App() {
   const [panel, setPanel] = useState<Panel>("touchpad");
   const [status, setStatus] = useState<ConnStatus>(ws.status);
-  const [showConnect, setShowConnect] = useState(!initialKey);
-  const [pairingKey, setPairingKey] = useState(initialKey ?? "");
-  const [serverUrl, setServerUrl] = useState(initialServer);
+  const [showConnect, setShowConnect] = useState(false);
+  const [pc, setPc] = useState<PcTarget | null>(startTarget);
+  const pcRef = useRef<PcTarget | null>(startTarget);
   const [showSettings, setShowSettings] = useState(false);
+
+  /** Open the connection and remember the PC (and keep its key in the address for home screen icons). */
+  const openConnection = (target: PcTarget) => {
+    const url = buildWsUrl(wsAddress(target), target.key);
+    if (!url) return;
+    savePc(target);
+    if (target.host === servingHost) showKeyInAddress(target.key);
+    pcRef.current = target;
+    ws.disconnect();
+    ws.connect(url);
+  };
+
+  const connectTo = (target: PcTarget) => {
+    openConnection(target);
+    setPc(target);
+    setStatus("connecting");
+  };
 
   useEffect(() => {
     ws.setStatusChangeHandler((next, previous) => {
       setStatus(next);
       if (next === "connected") hapticSuccess();
-      else if (previous === "connected" || next === "unauthorized") hapticError();
-      if (next === "unauthorized") setShowConnect(true);
+      else if (previous === "connected") hapticError();
+      if (next === "unauthorized") {
+        // The PC's key changed (e.g. Reset pairing): fetch the new one and reconnect.
+        const current = pcRef.current;
+        const repair = current
+          ? fetchHello(current.host).then((json) => parseHello(json, current.host)).catch(() => null)
+          : Promise.resolve(null);
+        repair.then((fresh) => {
+          if (fresh && fresh.key !== current?.key) connectTo(fresh);
+          else setShowConnect(true);
+        });
+      }
     });
-    const url = initialKey ? buildWsUrl(initialServer, initialKey) : null;
-    if (url) ws.connect(url);
+    // State already starts at startTarget, so only the connection needs opening here.
+    if (startTarget) openConnection(startTarget);
+    else helloFromServingPc().then((found) => (found ? connectTo(found) : setShowConnect(true)));
     return () => ws.disconnect();
+    // Runs once at startup; connectTo only touches refs, setters and the ws singleton.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  /** Returns an error message to show, or null once connecting. */
-  const handleConnect = (server: string, key: string): string | null => {
+  /** Manual fallback: a typed pairing code and PC address. Returns an error, or null. */
+  const handleManual = (server: string, key: string): string | null => {
     if (!key.trim()) return "Enter the pairing code shown on your PC.";
     const url = buildWsUrl(server, key);
     if (!url) return "The PC address should look like ws://192.168.1.5:9001";
+    const address = new URL(url);
     hapticTest(); // prime vibration/audio on a real user gesture
-    saveKey(key.trim());
-    setPairingKey(key.trim());
-    setServerUrl(server.trim());
-    setStatus("connecting");
-    ws.disconnect();
-    ws.connect(url);
+    connectTo({ host: address.hostname, wsPort: Number(address.port) || 9001, key: key.trim() });
     setShowConnect(false);
     return null;
+  };
+
+  const handlePick = (found: FoundPc) => {
+    hapticTest();
+    connectTo(found);
+    setShowConnect(false);
   };
 
   return (
@@ -74,11 +117,11 @@ export default function App() {
       {/* Pairing / connection screen */}
       {showConnect && (
         <ConnectScreen
-          defaultUrl={serverUrl}
-          defaultKey={pairingKey}
+          current={pc}
           rejected={status === "unauthorized"}
-          onConnect={handleConnect}
-          onClose={pairingKey ? () => setShowConnect(false) : undefined}
+          onPick={handlePick}
+          onManual={handleManual}
+          onClose={pc ? () => setShowConnect(false) : undefined}
         />
       )}
 
@@ -110,6 +153,8 @@ export default function App() {
         </button>
       </header>
 
+      <InstallHint />
+
       {/* Panel */}
       <main className="panel-area">
         {panel === "touchpad" && <TouchpadPanel />}
@@ -140,21 +185,65 @@ export default function App() {
   );
 }
 
+/** PCs running MouseRemote on this Wi-Fi, found by asking every address for /api/hello. */
+function PcList({ current, onPick }: { current: PcTarget | null; onPick: (pc: FoundPc) => void }) {
+  const [found, setFound] = useState<FoundPc[]>([]);
+  const [scanning, setScanning] = useState(true);
+
+  useEffect(() => {
+    let cancelled = false;
+    scanForPcs(subnetHosts(servingHost), (host) => fetchHello(host), {
+      concurrency: 24,
+      onFound: (pc) => {
+        if (!cancelled) setFound((list) => [...list.filter((p) => p.host !== pc.host), pc].sort((a, b) => a.name.localeCompare(b.name)));
+      },
+    }).finally(() => {
+      if (!cancelled) setScanning(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  return (
+    <div className="pc-list">
+      {found.map((pc) => (
+        <button key={pc.host} className="pc-item" onClick={() => onPick(pc)}>
+          <Monitor size={22} />
+          <span className="pc-item-text">
+            <span className="pc-item-name">{pc.name}</span>
+            <span className="pc-item-host">{pc.host}</span>
+          </span>
+          {current?.host === pc.host && <span className="pc-item-current">Current</span>}
+        </button>
+      ))}
+      {scanning ? (
+        <p className="pc-list-status"><Loader2 size={16} className="animate-spin" /> Looking for PCs on your Wi-Fi…</p>
+      ) : found.length === 0 ? (
+        <p className="pc-list-status">
+          No PCs found. Make sure MouseRemote is open on your PC and both are on the same Wi-Fi.
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 function ConnectScreen({
-  defaultUrl,
-  defaultKey,
+  current,
   rejected,
-  onConnect,
+  onPick,
+  onManual,
   onClose,
 }: {
-  defaultUrl: string;
-  defaultKey: string;
+  current: PcTarget | null;
   rejected: boolean;
-  onConnect: (url: string, key: string) => string | null;
+  onPick: (pc: FoundPc) => void;
+  onManual: (url: string, key: string) => string | null;
   onClose?: () => void;
 }) {
-  const [url, setUrl] = useState(defaultUrl);
-  const [key, setKey] = useState(defaultKey);
+  const [round, setRound] = useState(0);
+  const [url, setUrl] = useState(current ? wsAddress(current) : `ws://${servingHost}:9001`);
+  const [key, setKey] = useState("");
   const [error, setError] = useState<string | null>(null);
 
   return (
@@ -163,53 +252,39 @@ function ConnectScreen({
         <div className="connect-logo">
           <Mouse size={48} strokeWidth={2} />
         </div>
-        <h1 className="connect-title">Pair with your PC</h1>
+        <h1 className="connect-title">Choose your PC</h1>
         <p className="connect-subtitle">
           {rejected
-            ? "Your PC didn't accept this pairing code. Scan the QR code in the MouseRemote desktop app again, or type the code it shows."
-            : "Scan the QR code in the MouseRemote desktop app, or type the pairing code it shows."}
+            ? "Couldn't pair with that PC. Pick a PC below."
+            : "PCs with MouseRemote open on this Wi-Fi. Tap one to connect."}
         </p>
 
-        <label className="connect-label" htmlFor="pairing-key-input">Pairing code</label>
-        <div className="connect-input-row">
-          <input
-            id="pairing-key-input"
-            className="connect-input"
-            type="text"
-            value={key}
-            onChange={(e) => setKey(e.target.value)}
-            placeholder="xxxx-xxxx-xxxx-xxxx"
-            autoCapitalize="off"
-            autoCorrect="off"
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </div>
+        <PcList key={round} current={current} onPick={onPick} />
 
-        <label className="connect-label" htmlFor="ws-url-input">PC address</label>
-        <div className="connect-input-row">
-          <input
-            id="ws-url-input"
-            className="connect-input"
-            type="text"
-            value={url}
-            onChange={(e) => setUrl(e.target.value)}
-            placeholder="ws://192.168.x.x:9001"
-            autoCapitalize="off"
-            autoCorrect="off"
-            spellCheck={false}
-          />
-        </div>
-
-        {error && <p className="connect-error">{error}</p>}
-
-        <button
-          id="btn-connect"
-          className="connect-btn"
-          onClick={() => setError(onConnect(url, key))}
-        >
-          Connect
+        <button id="btn-rescan" className="connect-skip" onClick={() => setRound((r) => r + 1)}>
+          <RefreshCw size={14} /> Scan again
         </button>
+
+        <details className="connect-manual">
+          <summary>Enter a pairing code instead</summary>
+          <label className="connect-label" htmlFor="pairing-key-input">Pairing code</label>
+          <div className="connect-input-row">
+            <input id="pairing-key-input" className="connect-input" type="text" value={key}
+              onChange={(e) => setKey(e.target.value)} placeholder="xxxx-xxxx-xxxx-xxxx"
+              autoCapitalize="off" autoCorrect="off" autoComplete="off" spellCheck={false} />
+          </div>
+          <label className="connect-label" htmlFor="ws-url-input">PC address</label>
+          <div className="connect-input-row">
+            <input id="ws-url-input" className="connect-input" type="text" value={url}
+              onChange={(e) => setUrl(e.target.value)} placeholder="ws://192.168.x.x:9001"
+              autoCapitalize="off" autoCorrect="off" spellCheck={false} />
+          </div>
+          {error && <p className="connect-error">{error}</p>}
+          <button id="btn-connect" className="connect-btn" onClick={() => setError(onManual(url, key))}>
+            Connect
+          </button>
+        </details>
+
         {onClose && (
           <button id="btn-close-connect" className="connect-skip" onClick={onClose}>
             Cancel

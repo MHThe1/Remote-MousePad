@@ -55,6 +55,17 @@ body {
   position: fixed;
   width: 100%;
   overscroll-behavior: none;
+  /* App-like: no text selection or long-press menus on controls */
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+input,
+textarea {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
 }
 
 #root {
@@ -76,7 +87,9 @@ body {
    HEADER
 ══════════════════════════════════════════════════ */
 .mobile-header {
-  height: var(--header-h);
+  /* Home screen app on iPhone: the status bar overlays the page, so pad below it */
+  height: calc(var(--header-h) + env(safe-area-inset-top, 0px));
+  padding-top: env(safe-area-inset-top, 0px) !important;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -143,6 +156,143 @@ body {
 .header-icon-btn:active {
   transform: scale(0.85);
   opacity: 1;
+}
+
+/* ── PC picker (connection screen) ──────────────────────────── */
+.pc-list {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pc-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 14px 16px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--radius-md);
+  background: var(--md-sys-color-surface-container-low);
+  color: var(--md-sys-color-on-surface);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pc-item:active {
+  background: var(--md-sys-color-primary-container);
+}
+
+.pc-item-text {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+
+.pc-item-name {
+  font-size: 16px;
+  font-weight: 500;
+}
+
+.pc-item-host {
+  font-size: 12px;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.pc-item-current {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--green);
+}
+
+.pc-list-status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px;
+  font-size: 13px;
+  text-align: center;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.connect-skip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.connect-manual {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: 14px;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.connect-manual summary {
+  cursor: pointer;
+  text-align: center;
+  padding: 4px;
+}
+
+.connect-manual[open] {
+  display: flex;
+}
+
+.connect-manual[open] > * + * {
+  margin-top: 12px;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+.animate-spin {
+  animation: spin 1s linear infinite;
+}
+
+/* ── "Add to Home Screen" tip ────────────────────────────────── */
+.install-hint {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 8px 12px 0;
+  padding: 10px 8px 10px 14px;
+  border-radius: var(--radius-md);
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+  font-size: 13px;
+  flex-shrink: 0;
+}
+
+.install-hint-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+}
+
+.install-hint-icon {
+  vertical-align: -2px;
+}
+
+.install-hint-close {
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: none;
+  color: inherit;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
 }
 
 /* ── Settings sheet ─────────────────────────────────────────── */

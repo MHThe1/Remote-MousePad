@@ -2,13 +2,15 @@
 
 Use your phone as a wireless mouse, keyboard and remote for your Windows PC. Free and open source: no subscriptions, no account, and nothing to install on your phone.
 
+🌐 **Website: [mouseremote.vercel.app](https://mouseremote.vercel.app/)**
+
 [![Build](https://github.com/MHThe1/Remote-MousePad/actions/workflows/build.yml/badge.svg)](https://github.com/MHThe1/Remote-MousePad/actions/workflows/build.yml)
 
 ## ⬇️ Download
 
 ### [Download MouseRemote for Windows](https://github.com/MHThe1/Remote-MousePad/releases/latest/download/MouseRemote-Setup.exe)
 
-Works on Windows 10 and 11, with any iPhone or Android phone. Older versions and release notes are on the [Releases page](https://github.com/MHThe1/Remote-MousePad/releases).
+Works on Windows 10 and 11, with any iPhone or Android phone. Older versions and release notes are on the [Releases page](https://github.com/MHThe1/Remote-MousePad/releases); the [website](https://mouseremote.vercel.app/) has a tour of the app.
 
 ## Set up in 5 minutes
 
@@ -27,11 +29,12 @@ Works on Windows 10 and 11, with any iPhone or Android phone. Older versions and
 
 4. **Connect your phone to the same Wi-Fi as your PC.**
 5. **Point your phone's camera at the QR code** on your PC and tap the link that appears.
-   The remote opens in your phone's browser and connects by itself.
+   The remote opens in your phone's browser and connects by itself. No code to type.
 6. **Done!** Drag your finger on the touchpad to move the mouse; tap to click.
 
-**Tip:** Add the remote to your home screen so it opens like an app:
+**Tip:** Add the remote to your home screen so it opens like an app, already paired:
 on iPhone tap **Share → Add to Home Screen**, on Android tap **⋮ → Add to Home screen**.
+(The remote shows this tip the first time; on iPhone it then opens full screen, without the browser bars.)
 
 ### Next time
 
@@ -50,8 +53,13 @@ Keep the MouseRemote window open while you use your phone (minimising it is fine
 | 🪟 **Apps** | Remotes for popular apps, and a list of open windows to switch to. |
 | ⚙️ **Settings** | Pointer speed, acceleration, tap to click, scroll speed and direction, screen quality, vibration or click sounds. Saved separately on each phone. |
 
-Only phones that scanned your PC's QR code can control it. If someone else may have seen the
-code, click **Reset pairing** in the MouseRemote window; every phone then has to scan the new code.
+Phones pair automatically: no code to type, and a PC restart doesn't undo it. With several PCs,
+tap the connection badge at the top of the remote to see every PC running MouseRemote on your
+Wi-Fi and switch between them.
+
+**Good to know:** because pairing needs no confirmation, any phone on the same Wi-Fi can find and
+control your PC while MouseRemote is open. Use it on networks you trust, like your home Wi-Fi,
+and close MouseRemote on public or shared Wi-Fi.
 
 ## Troubleshooting
 
@@ -61,7 +69,7 @@ code, click **Reset pairing** in the MouseRemote window; every phone then has to
   - Allow MouseRemote through Windows Firewall: open **Start**, type *Allow an app through Windows Firewall*,
     click **Change settings**, and tick **Private** next to MouseRemote.
   - If the PC uses a VPN, turn it off and scan the QR code again.
-- **The phone says "Not paired"** — The pairing was reset on the PC. Scan the QR code again.
+- **It connected to the wrong PC** — Tap the connection badge at the top of the remote and pick your PC from the list.
 - **The home screen icon looks wrong** — iPhones keep the icon from when it was added. Remove it and add it again.
 - **The Screen tab is slow or blurry** — Open ⚙ Settings and pick **Saver** for weak Wi-Fi, or **Sharp** for a clearer picture.
 
@@ -126,13 +134,17 @@ PC (Tauri desktop app)                         Phone (any browser)
 ├── HTTP server :9000 ──── phone UI ────────►  React app (built into the .exe)
 ├── WebSocket server :9001 ◄── commands ─────  touch, keys, settings
 │     (pairing key required)  ── screen frames ►  canvas (binary JPEG, acked)
+├── GET :9000/api/hello ───────────────────►  name + key (automatic pairing, PC list)
 ├── enigo + Win32 SendInput (mouse, keyboard, media)
 └── xcap (screen capture)
 ```
 
-The desktop app generates a random pairing key (saved in `%APPDATA%\com.mouseremote.app\pairing_key`)
-and puts it in the QR code. The server rejects connections without it, and refuses connections opened
-by web pages other than its own.
+The desktop app generates a random pairing key (saved in `%APPDATA%\com.mouseremote.app\pairing_key`,
+so it survives restarts). The WebSocket server rejects connections without it. Pairing needs no
+confirmation: `GET /api/hello` on port 9000 returns the PC's name and key to any client, and the
+phone asks every address in its /24 subnet to list the PCs on the Wi-Fi. Browsers only let pages
+from private-network addresses read that answer (CORS), and the WebSocket server refuses
+connections opened by web pages outside the local network, so websites can't take control.
 
 Screen frames are only sent once the phone has drawn the previous ones (at most 2 in flight),
 so a slow connection drops frames instead of building up lag. An unchanged screen isn't sent again.

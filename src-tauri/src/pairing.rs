@@ -66,9 +66,10 @@ fn host_without_port(host: &str) -> &str {
     }
 }
 
-/// Browsers always send `Origin` on WebSocket handshakes. Only accept pages served from the
-/// same host the socket was opened against, on one of `allowed_ports` (our HTTP server, plus
-/// the Vite dev server in debug builds). Non-browser clients (no Origin) still need the key.
+/// Browsers always send `Origin` on WebSocket handshakes. Accept the remote page served by this
+/// PC, or by another MouseRemote PC on the local network (a phone switching PCs), on one of
+/// `allowed_ports` (our HTTP server, plus the Vite dev server in debug builds). Websites on the
+/// internet are refused. Non-browser clients (no Origin) still need the key.
 pub fn origin_allowed(origin: Option<&str>, host: Option<&str>, allowed_ports: &[u16]) -> bool {
     let Some(origin) = origin else {
         return true;
@@ -76,16 +77,38 @@ pub fn origin_allowed(origin: Option<&str>, host: Option<&str>, allowed_ports: &
     let Some(host) = host else {
         return false;
     };
-    let Some(origin_authority) = origin.strip_prefix("http://") else {
+    let Some((origin_host, origin_port)) = parse_http_origin(origin) else {
         return false;
     };
-    let Some((origin_host, origin_port)) = origin_authority.rsplit_once(':') else {
-        return false;
-    };
-    let Ok(origin_port) = origin_port.parse::<u16>() else {
-        return false;
-    };
-    origin_host.eq_ignore_ascii_case(host_without_port(host)) && allowed_ports.contains(&origin_port)
+    let same_host = origin_host.eq_ignore_ascii_case(host_without_port(host));
+    (same_host || is_local_network_host(origin_host)) && allowed_ports.contains(&origin_port)
+}
+
+/// Private (RFC 1918), loopback and link-local addresses, plus `localhost` and `*.local` names.
+pub fn is_local_network_host(host: &str) -> bool {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => v4.is_private() || v4.is_loopback() || v4.is_link_local(),
+            std::net::IpAddr::V6(v6) => v6.is_loopback(),
+        };
+    }
+    let host = host.to_ascii_lowercase();
+    host == "localhost" || host.ends_with(".local")
+}
+
+/// The origin to allow in the CORS header of `/api/hello`, if the page asking is a MouseRemote
+/// remote served from the local network; None otherwise.
+pub fn discovery_origin(origin: Option<&str>, allowed_ports: &[u16]) -> Option<String> {
+    let origin = origin?;
+    let (host, port) = parse_http_origin(origin)?;
+    (is_local_network_host(host) && allowed_ports.contains(&port)).then(|| origin.to_string())
+}
+
+/// "http://192.168.0.5:9000" -> ("192.168.0.5", 9000). Anything else (https, no port, "null") -> None.
+fn parse_http_origin(origin: &str) -> Option<(&str, u16)> {
+    let (host, port) = origin.strip_prefix("http://")?.rsplit_once(':')?;
+    Some((host, port.parse().ok()?))
 }
 
 fn is_valid_key(key: &str) -> bool {
@@ -283,5 +306,46 @@ mod tests {
         assert!(!state.verify(&old));
         assert_eq!(std::fs::read_to_string(&path).unwrap().trim(), new);
         assert!(rx.has_changed().unwrap());
+    }
+}
+
+#[cfg(test)]
+mod local_network_tests {
+    use super::*;
+
+    #[test]
+    fn private_loopback_and_local_names_count_as_the_local_network() {
+        for host in ["192.168.0.155", "10.0.0.7", "172.16.4.2", "172.31.255.1", "127.0.0.1",
+                     "169.254.10.3", "localhost", "MyPC.local", "[::1]"] {
+            assert!(is_local_network_host(host), "{host}");
+        }
+    }
+
+    #[test]
+    fn public_hosts_do_not() {
+        for host in ["8.8.8.8", "172.32.0.1", "evil.example", "192.169.0.1", "mouseremote.vercel.app"] {
+            assert!(!is_local_network_host(host), "{host}");
+        }
+    }
+
+    #[test]
+    fn a_remote_page_from_another_pc_on_the_network_may_connect() {
+        // The phone's page came from PC A; it switches to PC B.
+        assert!(origin_allowed(Some("http://192.168.0.20:9000"), Some("192.168.0.155:9001"), &[9000]));
+    }
+
+    #[test]
+    fn websites_still_cannot_connect() {
+        assert!(!origin_allowed(Some("http://evil.example:9000"), Some("192.168.0.155:9001"), &[9000]));
+        assert!(!origin_allowed(Some("https://mouseremote.vercel.app"), Some("192.168.0.155:9001"), &[9000]));
+        assert!(!origin_allowed(Some("http://192.168.0.20:8080"), Some("192.168.0.155:9001"), &[9000]));
+    }
+
+    #[test]
+    fn hello_is_readable_by_remote_pages_on_the_network_only() {
+        assert_eq!(discovery_origin(Some("http://192.168.0.20:9000"), &[9000]).as_deref(), Some("http://192.168.0.20:9000"));
+        assert_eq!(discovery_origin(Some("https://evil.example"), &[9000]), None);
+        assert_eq!(discovery_origin(Some("http://192.168.0.20:8080"), &[9000]), None);
+        assert_eq!(discovery_origin(None, &[9000]), None, "same-origin requests need no CORS header");
     }
 }
