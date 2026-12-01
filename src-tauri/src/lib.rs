@@ -1,6 +1,7 @@
 mod http_server;
 mod input_handler;
 mod pairing;
+mod screen_stream;
 mod window_manager;
 mod ws_server;
 

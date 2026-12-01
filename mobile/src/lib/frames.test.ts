@@ -1,0 +1,23 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { FRAME_KIND_JPEG, parseFrame } from "./frames.ts";
+
+const message = (bytes: number[]) => new Uint8Array(bytes).buffer;
+
+test("parseFrame reads the stream id and the JPEG payload", () => {
+  const frame = parseFrame(message([FRAME_KIND_JPEG, 0, 0, 1, 2, 0xff, 0xd8, 0xaa]));
+  assert.ok(frame);
+  assert.equal(frame.streamId, 258);
+  assert.deepEqual([...frame.jpeg], [0xff, 0xd8, 0xaa]);
+});
+
+test("parseFrame reads stream ids as unsigned 32-bit", () => {
+  const frame = parseFrame(message([FRAME_KIND_JPEG, 0xff, 0xff, 0xff, 0xff, 0xff, 0xd8]));
+  assert.equal(frame?.streamId, 4294967295);
+});
+
+test("parseFrame ignores unknown kinds and truncated messages", () => {
+  assert.equal(parseFrame(message([9, 0, 0, 0, 1, 0xff, 0xd8])), null);
+  assert.equal(parseFrame(message([FRAME_KIND_JPEG, 0, 0])), null);
+  assert.equal(parseFrame(message([FRAME_KIND_JPEG, 0, 0, 0, 1])), null, "no image data");
+});

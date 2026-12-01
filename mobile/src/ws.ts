@@ -7,7 +7,7 @@ const OPEN = 1; // WebSocket.OPEN
 
 export type SocketLike = Pick<
   WebSocket,
-  "readyState" | "send" | "close" | "onopen" | "onclose" | "onmessage" | "onerror"
+  "readyState" | "binaryType" | "send" | "close" | "onopen" | "onclose" | "onmessage" | "onerror"
 >;
 
 export interface MonitorInfo {
@@ -27,17 +27,20 @@ export type ServerMessage =
   | { type: "monitors_list"; monitors: MonitorInfo[] }
   | {
       type: "screen_info";
+      /** Matches the id in each binary frame header; frame acks echo it back. */
+      stream_id: number;
       width: number;
       height: number;
       monitor_index: number;
       monitor_name: string;
       monitor_count: number;
     }
-  | { type: "screen_frame"; image: string }
   | { type: "windows_list"; windows: WindowInfo[] }
   | { type: "clipboard_text"; text: string };
 
 type MessageHandler = (msg: ServerMessage) => void;
+/** Binary messages (screen frames), see lib/frames.ts. */
+type BinaryHandler = (data: ArrayBuffer) => void;
 type StatusHandler = (status: ConnStatus, previous: ConnStatus) => void;
 
 export class WSClient {
@@ -45,6 +48,7 @@ export class WSClient {
   private url = "";
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private handlers: Set<MessageHandler> = new Set();
+  private binaryHandlers: Set<BinaryHandler> = new Set();
   private _status: ConnStatus = "connecting";
   private onStatusChange: StatusHandler | null = null;
   private readonly createSocket: (url: string) => SocketLike;
@@ -87,6 +91,13 @@ export class WSClient {
     };
   }
 
+  addBinaryHandler(handler: BinaryHandler) {
+    this.binaryHandlers.add(handler);
+    return () => {
+      this.binaryHandlers.delete(handler);
+    };
+  }
+
   /** Called only when the status actually changes, never on repeated failed retries. */
   setStatusChangeHandler(fn: StatusHandler) {
     this.onStatusChange = fn;
@@ -101,6 +112,7 @@ export class WSClient {
   private open() {
     this.detach();
     const socket = this.createSocket(this.url);
+    socket.binaryType = "arraybuffer";
     this.ws = socket;
 
     socket.onopen = () => {
@@ -109,6 +121,11 @@ export class WSClient {
     };
 
     socket.onmessage = (e) => {
+      if (e.data instanceof ArrayBuffer) {
+        const data = e.data;
+        this.binaryHandlers.forEach((h) => h(data));
+        return;
+      }
       let msg: ServerMessage;
       try {
         msg = JSON.parse(e.data);

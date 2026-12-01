@@ -31,6 +31,8 @@ pub enum RemoteCommand {
         monitor_index: usize,
     },
     StopScreenStream,
+    /// The phone has drawn a frame of stream `stream_id` and can take another.
+    FrameAck { stream_id: u32 },
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
@@ -139,7 +141,8 @@ impl InputHandler {
             | RemoteCommand::GetClipboard
             | RemoteCommand::MouseMoveAbs { .. }
             | RemoteCommand::StartScreenStream { .. }
-            | RemoteCommand::StopScreenStream => {
+            | RemoteCommand::StopScreenStream
+            | RemoteCommand::FrameAck { .. } => {
                 // handled in ws_server
             }
         }
@@ -510,6 +513,14 @@ mod tests {
         assert!(matches!(
             parse(r#"{"type":"stop_screen_stream"}"#),
             RemoteCommand::StopScreenStream
+        ));
+    }
+
+    #[test]
+    fn frame_ack_parses_with_stream_id() {
+        assert!(matches!(
+            parse(r#"{"type":"frame_ack","stream_id":7}"#),
+            RemoteCommand::FrameAck { stream_id: 7 }
         ));
     }
 

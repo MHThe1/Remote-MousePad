@@ -10,6 +10,7 @@ import {
   hapticScroll
 } from "../haptics";
 import { scrollButtonDelta } from "../lib/scroll";
+import { parseFrame } from "../lib/frames";
 
 /* ── Types ──────────────────────────────────────────────────── */
 interface PCDimensions { width: number; height: number; }
@@ -35,9 +36,46 @@ const ZOOM_MAX = 8;
 /* Natural size of the image once loaded */
 let naturalW = 0, naturalH = 0;
 
+/* ── Frame decoding ─────────────────────────────────────────── */
+type DecodedFrame = ImageBitmap | HTMLImageElement;
+
+/** Decode off the main thread where supported (iOS 15+); fall back to an <img> elsewhere. */
+async function decodeFrame(jpeg: Uint8Array<ArrayBuffer>): Promise<DecodedFrame> {
+  const blob = new Blob([jpeg], { type: "image/jpeg" });
+  if (typeof createImageBitmap === "function") return createImageBitmap(blob);
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    return img;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function frameSize(frame: DecodedFrame) {
+  return frame instanceof HTMLImageElement
+    ? { width: frame.naturalWidth, height: frame.naturalHeight }
+    : { width: frame.width, height: frame.height };
+}
+
+function releaseFrame(frame: DecodedFrame | null) {
+  if (frame && !(frame instanceof HTMLImageElement)) frame.close();
+}
+
+function paint(canvas: HTMLCanvasElement, frame: DecodedFrame) {
+  const { width, height } = frameSize(frame);
+  if (canvas.width !== width || canvas.height !== height) {
+    canvas.width = width;
+    canvas.height = height;
+  }
+  canvas.getContext("2d")?.drawImage(frame, 0, 0);
+}
+
 /* ════════════════════════════════════════════════════════════ */
 export default function ScreenPanel() {
-  const [frameSrc, setFrameSrc]         = useState<string>("");
+  const [hasFrame, setHasFrame]         = useState(false);
   const [pcDim, setPcDim]               = useState<PCDimensions>({ width: 1920, height: 1080 });
   const [clickMode, setClickMode]       = useState<ClickMode>("left");
   const [showKeyboard, setShowKeyboard] = useState(false);
@@ -57,8 +95,19 @@ export default function ScreenPanel() {
   const zoomSliderRef    = useRef<HTMLInputElement>(null);
 
   const wrapperRef = useRef<HTMLDivElement>(null);
-  const imageRef   = useRef<HTMLImageElement>(null);
   const inputRef   = useRef<HTMLInputElement>(null);
+
+  /* ── Frames are drawn straight to the canvas, outside React ── */
+  const canvasRef    = useRef<HTMLCanvasElement | null>(null);
+  const lastFrameRef = useRef<DecodedFrame | null>(null);
+  const streamIdRef  = useRef<number | null>(null); // stream we accept frames from
+  const hasFrameRef  = useRef(false);
+  // The canvas remounts when toggling PiP; repaint the last frame since a static screen
+  // sends no new ones.
+  const setCanvas = useCallback((el: HTMLCanvasElement | null) => {
+    canvasRef.current = el;
+    if (el && lastFrameRef.current) paint(el, lastFrameRef.current);
+  }, []);
 
   /* ── Apply transform: image is at naturalW×naturalH, baseScale fits it ──
      Total rendered scale = baseScale * z
@@ -84,8 +133,7 @@ export default function ScreenPanel() {
   /* ── Recalculate baseScale when wrapper or image size changes ── */
   const recalcBase = useCallback(() => {
     const w = wrapperRef.current;
-    const img = imageRef.current;
-    if (!w || !img || naturalW === 0) return;
+    if (!w || naturalW === 0) return;
     // Fit image inside wrapper while preserving aspect ratio
     const scaleW = w.clientWidth  / naturalW;
     const scaleH = w.clientHeight / naturalH;
@@ -164,13 +212,56 @@ export default function ScreenPanel() {
   useEffect(() => {
     ws.send({ type: "get_monitors" });
     ws.send({ type: "start_screen_stream", monitor_index: 0 });
-    const remove = ws.addMessageHandler((msg) => {
-      if      (msg.type === "monitors_list") setMonitors(msg.monitors || []);
-      else if (msg.type === "screen_info")   setPcDim({ width: msg.width || 1920, height: msg.height || 1080 });
-      else if (msg.type === "screen_frame")  setFrameSrc(msg.image || "");
+    const removeJson = ws.addMessageHandler((msg) => {
+      if (msg.type === "monitors_list") setMonitors(msg.monitors || []);
+      else if (msg.type === "screen_info") {
+        streamIdRef.current = msg.stream_id;
+        setPcDim({ width: msg.width || 1920, height: msg.height || 1080 });
+      }
     });
-    return () => { ws.send({ type: "stop_screen_stream" }); remove(); };
-  }, []);
+
+    // Frames can finish decoding out of order; never draw an older one over a newer one.
+    let received = 0;
+    let drawn = 0;
+    const removeBinary = ws.addBinaryHandler((data) => {
+      const frame = parseFrame(data);
+      if (!frame || frame.streamId !== streamIdRef.current) return; // old stream: drop
+      const seq = ++received;
+      // The PC sends the next frame only after this ack, so ack even if decoding fails.
+      const ack = () => ws.send({ type: "frame_ack", stream_id: frame.streamId });
+      decodeFrame(frame.jpeg)
+        .then((decoded) => {
+          if (seq < drawn) {
+            releaseFrame(decoded);
+            return;
+          }
+          drawn = seq;
+          releaseFrame(lastFrameRef.current);
+          lastFrameRef.current = decoded;
+          if (canvasRef.current) paint(canvasRef.current, decoded);
+          const { width, height } = frameSize(decoded);
+          if (width !== naturalW || height !== naturalH) {
+            naturalW = width;
+            naturalH = height;
+            recalcBase(); // only when the size changes, so zoom/pan survive new frames
+          }
+          if (!hasFrameRef.current) {
+            hasFrameRef.current = true;
+            setHasFrame(true);
+          }
+        })
+        .catch(() => { /* corrupt frame: skip it */ })
+        .finally(ack);
+    });
+
+    return () => {
+      ws.send({ type: "stop_screen_stream" });
+      removeJson();
+      removeBinary();
+      releaseFrame(lastFrameRef.current);
+      lastFrameRef.current = null;
+    };
+  }, [recalcBase]);
 
   /* ── Monitor switching ───────────────────────────────────── */
   const switchMonitor = (idx: number) => {
@@ -180,6 +271,7 @@ export default function ScreenPanel() {
     transformRef.current = { z: 1, x: 0, y: 0, baseScale: base };
     recalcBase();
     setZoom(1);
+    streamIdRef.current = null; // drop frames still in flight from the old monitor
     ws.send({ type: "stop_screen_stream" });
     ws.send({ type: "start_screen_stream", monitor_index: idx });
   };
@@ -409,28 +501,16 @@ export default function ScreenPanel() {
       onMouseMove={handleMouseMove}
       onMouseLeave={hideCursor}
     >
-      {frameSrc ? (
-        <div
-          ref={transformableRef}
-          className="screen-img-transformable"
-          style={{ transformOrigin: "0 0" }}
-        >
-          {/* Image rendered at NATURAL size — so CSS scale reveals real pixels */}
-          <img
-            ref={imageRef}
-            src={frameSrc}
-            alt="PC Desktop View"
-            className="screen-img-display"
-            draggable={false}
-            onLoad={(e) => {
-              const img = e.currentTarget;
-              naturalW = img.naturalWidth  || img.width  || 1920;
-              naturalH = img.naturalHeight || img.height || 1080;
-              recalcBase();
-            }}
-          />
-        </div>
-      ) : (
+      {/* Kept mounted (hidden until the first frame) so frames can be drawn as they arrive */}
+      <div
+        ref={transformableRef}
+        className="screen-img-transformable"
+        style={{ transformOrigin: "0 0", display: hasFrame ? undefined : "none" }}
+      >
+        {/* Canvas at the frame's NATURAL size — so CSS scale reveals real pixels */}
+        <canvas ref={setCanvas} className="screen-img-display" aria-label="PC Desktop View" />
+      </div>
+      {!hasFrame && (
         <div className="screen-placeholder">
           <Monitor size={48} strokeWidth={1.5} className="screen-loader-icon" />
           <span className="screen-loading-text">Connecting to Live Feed…</span>

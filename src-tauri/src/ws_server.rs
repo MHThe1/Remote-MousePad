@@ -1,12 +1,13 @@
 use crate::input_handler::{monitor_to_virtual, InputHandler, MonitorRect, RemoteCommand};
 use crate::pairing::{key_from_query, origin_allowed, PairingState};
+use crate::screen_stream::{
+    spawn_capture, wire_stream_id, CaptureStream, FlowControl, StreamControl, MAX_IN_FLIGHT,
+};
 use crate::window_manager::{focus_window, list_windows};
-use base64::{engine::general_purpose::STANDARD, Engine as _};
 use futures_util::{SinkExt, StreamExt};
-use image::DynamicImage;
 use serde_json::json;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::net::{TcpListener, TcpStream};
@@ -137,6 +138,8 @@ async fn handle_connection(
 
     let streams = Arc::new(StreamControl::default());
     let streamed_monitor: Arc<Mutex<Option<MonitorRect>>> = Arc::new(Mutex::new(None));
+    // Flow control of the current screen stream, keyed by the id the phone acks with.
+    let mut stream_flow: Option<(u32, Arc<FlowControl>)> = None;
     let mut pairing_changes = config.pairing.subscribe();
     let mut heartbeat = tokio::time::interval(HEARTBEAT_INTERVAL);
     heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -159,15 +162,29 @@ async fn handle_connection(
                         match cmd {
                             RemoteCommand::StartScreenStream { monitor_index } => {
                                 let token = streams.start();
-                                tokio::spawn(stream_screen(
-                                    Arc::clone(&streams),
+                                let flow = Arc::new(FlowControl::new(MAX_IN_FLIGHT));
+                                stream_flow = Some((wire_stream_id(token), Arc::clone(&flow)));
+                                spawn_capture(CaptureStream {
+                                    streams: Arc::clone(&streams),
                                     token,
-                                    tx.clone(),
+                                    flow,
+                                    tx: tx.clone(),
                                     monitor_index,
-                                    Arc::clone(&streamed_monitor),
-                                ));
+                                    streamed_monitor: Arc::clone(&streamed_monitor),
+                                });
                             }
-                            RemoteCommand::StopScreenStream => streams.stop(),
+                            RemoteCommand::StopScreenStream => {
+                                streams.stop();
+                                stream_flow = None;
+                            }
+                            RemoteCommand::FrameAck { stream_id } => {
+                                // Acks for an older stream (e.g. before a monitor switch) are ignored.
+                                if let Some((id, flow)) = &stream_flow {
+                                    if *id == stream_id {
+                                        flow.ack();
+                                    }
+                                }
+                            }
                             RemoteCommand::MouseMoveAbs { x, y } => {
                                 let monitor = *streamed_monitor.lock().unwrap();
                                 let (vx, vy) = monitor_to_virtual(x, y, monitor);
@@ -278,163 +295,5 @@ fn process_message(cmd: RemoteCommand, handler: &mut InputHandler) -> Option<Str
             }
             None
         }
-    }
-}
-
-async fn stream_screen(
-    streams: Arc<StreamControl>,
-    token: u64,
-    tx: tokio::sync::mpsc::Sender<Message>,
-    monitor_index: usize,
-    streamed_monitor: Arc<Mutex<Option<MonitorRect>>>,
-) {
-    println!("[WS] Starting screen capture stream (monitor {})...", monitor_index);
-
-    // Look up the monitor in a blocking context (xcap::Monitor is !Send)
-    let lookup = tokio::task::spawn_blocking(move || {
-        let monitors = xcap::Monitor::all().unwrap_or_default();
-        let count = monitors.len();
-        let idx = monitor_index.min(count.saturating_sub(1));
-        let m = monitors.into_iter().nth(idx)?;
-        let name = m.name().unwrap_or_else(|_| format!("Display {}", idx + 1));
-        let rect = MonitorRect {
-            x: m.x().unwrap_or(0),
-            y: m.y().unwrap_or(0),
-            width: m.width().unwrap_or(1920),
-            height: m.height().unwrap_or(1080),
-        };
-        Some((idx, count, name, rect))
-    })
-    .await;
-
-    let Ok(Some((idx, monitor_count, monitor_name, rect))) = lookup else {
-        eprintln!("[WS] No monitor available to capture (requested {})", monitor_index);
-        return;
-    };
-    if !streams.is_active(token) {
-        return;
-    }
-
-    // Absolute mouse moves from the phone are relative to this monitor from now on.
-    *streamed_monitor.lock().unwrap() = Some(rect);
-
-    let info_msg = json!({
-        "type": "screen_info",
-        "width": rect.width,
-        "height": rect.height,
-        "monitor_index": idx,
-        "monitor_name": monitor_name,
-        "monitor_count": monitor_count,
-    });
-    let _ = tx.send(Message::Text(info_msg.to_string().into())).await;
-
-    while streams.is_active(token) {
-        let start_time = std::time::Instant::now();
-
-        // Capture + encode entirely in a blocking thread (xcap::Monitor is !Send)
-        let frame_result = tokio::task::spawn_blocking(move || -> Option<Vec<u8>> {
-            let monitors = xcap::Monitor::all().ok()?;
-            let monitor = monitors.into_iter().nth(idx)?;
-
-            let rgba_img = monitor.capture_image().ok()?;
-
-            // Drop alpha channel (JPEG does not support alpha)
-            let rgb_img = DynamicImage::ImageRgba8(rgba_img).to_rgb8();
-
-            // Downscale to 960px width to keep frame sizes small (~30-50 KB)
-            let resized = if rgb_img.width() > 960 {
-                let n_width = 960u32;
-                let n_height =
-                    (rgb_img.height() as f32 * (960.0 / rgb_img.width() as f32)) as u32;
-                image::imageops::resize(
-                    &rgb_img,
-                    n_width,
-                    n_height,
-                    image::imageops::FilterType::Triangle,
-                )
-            } else {
-                rgb_img
-            };
-
-            // Encode to JPEG with quality 50 via JpegEncoder
-            use image::codecs::jpeg::JpegEncoder;
-            let mut jpeg_buf = std::io::Cursor::new(Vec::new());
-            let mut encoder = JpegEncoder::new_with_quality(&mut jpeg_buf, 50);
-            encoder.encode_image(&DynamicImage::ImageRgb8(resized)).ok()?;
-            Some(jpeg_buf.into_inner())
-        })
-        .await;
-
-        // A newer stream (or a stop) may have started while this frame was being captured.
-        if !streams.is_active(token) {
-            break;
-        }
-
-        if let Ok(Some(bytes)) = frame_result {
-            let b64_str = STANDARD.encode(&bytes);
-            let frame_msg = json!({
-                "type": "screen_frame",
-                "image": format!("data:image/jpeg;base64,{}", b64_str)
-            });
-            // try_send drops frames if client is too slow — prevents cumulative lag
-            let _ = tx.try_send(Message::Text(frame_msg.to_string().into()));
-        }
-
-        // Throttle to ~60 FPS (16ms target frame time)
-        let elapsed = start_time.elapsed();
-        let frame_delay = std::time::Duration::from_millis(16);
-        if elapsed < frame_delay {
-            tokio::time::sleep(frame_delay - elapsed).await;
-        }
-    }
-
-    println!("[WS] Screen capture stream stopped (monitor {}).", idx);
-}
-
-/// Each `start()` returns a token; only the stream holding the latest token keeps running.
-/// Replaces a shared on/off flag that let an old stream resume when a new one started.
-#[derive(Default)]
-pub struct StreamControl {
-    generation: AtomicU64,
-}
-
-impl StreamControl {
-    pub fn start(&self) -> u64 {
-        self.generation.fetch_add(1, Ordering::SeqCst) + 1
-    }
-    pub fn stop(&self) {
-        self.generation.fetch_add(1, Ordering::SeqCst);
-    }
-    pub fn is_active(&self, token: u64) -> bool {
-        self.generation.load(Ordering::SeqCst) == token
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn started_stream_is_active() {
-        let ctl = StreamControl::default();
-        let token = ctl.start();
-        assert!(ctl.is_active(token));
-    }
-
-    #[test]
-    fn starting_a_new_stream_deactivates_the_old_one() {
-        let ctl = StreamControl::default();
-        let old = ctl.start();
-        let new = ctl.start();
-        assert!(!ctl.is_active(old));
-        assert!(ctl.is_active(new));
-    }
-
-    #[test]
-    fn stop_deactivates_the_current_stream() {
-        let ctl = StreamControl::default();
-        let token = ctl.start();
-        ctl.stop();
-        assert!(!ctl.is_active(token));
     }
 }
