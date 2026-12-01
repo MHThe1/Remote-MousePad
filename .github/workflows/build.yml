@@ -1,0 +1,91 @@
+# Builds the Windows installers on every push and pull request.
+# Pushing a version tag (e.g. v0.2.0) also publishes them as a GitHub Release, with
+# fixed file names so the README's download link always gets the newest version.
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    permissions:
+      contents: write # create the release on tag pushes
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the tag matches the app version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ("v$version" -ne "${{ github.ref_name }}") {
+            throw "Tag ${{ github.ref_name }} doesn't match version $version in src-tauri/tauri.conf.json. Update the version there first."
+          }
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            mobile/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install dependencies
+        run: |
+          npm ci
+          npm ci --prefix mobile
+
+      - name: Test the phone app
+        run: npm --prefix mobile test
+
+      - name: Build the installers
+        run: npm run tauri build
+
+      # After the build, so the UI folders the Rust code embeds exist.
+      - name: Test the PC app
+        run: cargo test --lib --manifest-path src-tauri/Cargo.toml
+
+      - name: Collect installers under fixed names
+        shell: pwsh
+        run: |
+          $bundle = "src-tauri/target/release/bundle"
+          New-Item -ItemType Directory -Force release-files | Out-Null
+          $setup = Get-ChildItem "$bundle/nsis/*-setup.exe" | Select-Object -First 1
+          $msi = Get-ChildItem "$bundle/msi/*.msi" | Select-Object -First 1
+          if (-not $setup -or -not $msi) { throw "Installers not found in $bundle" }
+          Copy-Item $setup.FullName release-files/MouseRemote-Setup.exe
+          Copy-Item $msi.FullName release-files/MouseRemote.msi
+          Get-ChildItem release-files | Format-Table Name, Length
+
+      - name: Keep the installers with this run
+        uses: actions/upload-artifact@v4
+        with:
+          name: MouseRemote-windows
+          path: release-files/*
+          if-no-files-found: error
+
+      - name: Publish the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: MouseRemote ${{ github.ref_name }}
+          body_path: .github/release-notes.md
+          generate_release_notes: true
+          files: |
+            release-files/MouseRemote-Setup.exe
+            release-files/MouseRemote.msi

@@ -1,33 +1,79 @@
 # MouseRemote 🖱️
 
-A self-hosted, open-source alternative to Remote Mouse. Control your PC wirelessly from your phone — no subscriptions, no limitations.
+Use your phone as a wireless mouse, keyboard and remote for your Windows PC. Free and open source: no subscriptions, no account, and nothing to install on your phone.
 
-## Features
+[![Build](https://github.com/MHThe1/Remote-MousePad/actions/workflows/build.yml/badge.svg)](https://github.com/MHThe1/Remote-MousePad/actions/workflows/build.yml)
 
-- 🖱️ **Touchpad** — Drag to move cursor, tap to click, two-finger scroll
-- ⌨️ **Keyboard** — Text input, shortcuts (Ctrl+C/V/Z...), special keys
-- 🎵 **Media Control** — Play/Pause, Next/Prev track, Volume, Mute
-- ⚡ **Power Panel** — Sleep, Lock, Restart, Shutdown (with confirmation)
-- 🪟 **App Switcher** — List + focus any open window on your PC
-- ⚙️ **Settings** — Pointer speed, acceleration, tap to click, scroll speed and direction, screen quality, vibration / click sounds (saved per phone)
+## ⬇️ Download
 
-## Architecture
+### [Download MouseRemote for Windows](https://github.com/MHThe1/Remote-MousePad/releases/latest/download/MouseRemote-Setup.exe)
 
-```
-PC (Tauri Desktop App)              Phone (Browser)
-├── WebSocket Server :9001   ◄────  WebSocket Client
-├── HTTP Server :9000        ────►  Mobile PWA (React)
-└── enigo (input simulation)
-```
+Works on Windows 10 and 11, with any iPhone or Android phone. Older versions and release notes are on the [Releases page](https://github.com/MHThe1/Remote-MousePad/releases).
 
-The phone opens `http://<PC-IP>:9000` in any browser — no app install needed.
+## Set up in 5 minutes
 
-## Getting Started
+### On your PC
+
+1. **Open the file you downloaded** (`MouseRemote-Setup.exe`, usually in your Downloads folder).
+   - If your browser says the file *isn't commonly downloaded*, choose **Keep**.
+   - If Windows shows **"Windows protected your PC"**, click **More info**, then **Run anyway**.
+     This appears because MouseRemote isn't code-signed (signing certificates cost money); it doesn't mean the app is harmful.
+2. **Click through the installer.** When it finishes, MouseRemote opens and shows a QR code
+   (if it doesn't, open **MouseRemote** from the Start menu).
+3. **When Windows Firewall asks about MouseRemote**, tick **Private networks** and click **Allow access**.
+   Without this, your phone can't reach your PC.
+
+### On your phone
+
+4. **Connect your phone to the same Wi-Fi as your PC.**
+5. **Point your phone's camera at the QR code** on your PC and tap the link that appears.
+   The remote opens in your phone's browser and connects by itself.
+6. **Done!** Drag your finger on the touchpad to move the mouse; tap to click.
+
+**Tip:** Add the remote to your home screen so it opens like an app:
+on iPhone tap **Share → Add to Home Screen**, on Android tap **⋮ → Add to Home screen**.
+
+### Next time
+
+Open **MouseRemote** from the Start menu on your PC, then open the remote on your phone. It reconnects by itself.
+Keep the MouseRemote window open while you use your phone (minimising it is fine); closing it disconnects the phone.
+
+## What you can do
+
+| Tab | What it does |
+|---|---|
+| 🖱️ **Mouse** | Touchpad: drag to move, tap to click, two fingers to scroll. Left, middle and right buttons. |
+| 🖥️ **Screen** | See your PC's screen on the phone and tap where you want to click. Pinch to zoom, switch between monitors. |
+| ⌨️ **Keys** | Type on your PC, use shortcuts (copy, paste, undo…) and special keys, and share the clipboard between phone and PC. Tap Ctrl / Alt / Shift / Win once for the next key, twice to hold it (handy for Alt+Tab). |
+| 🎵 **Media** | Play/pause, next/previous track, volume and mute. |
+| ⚡ **Power** | Lock, sleep, restart or shut down the PC (restart and shut down ask first). |
+| 🪟 **Apps** | Remotes for popular apps, and a list of open windows to switch to. |
+| ⚙️ **Settings** | Pointer speed, acceleration, tap to click, scroll speed and direction, screen quality, vibration or click sounds. Saved separately on each phone. |
+
+Only phones that scanned your PC's QR code can control it. If someone else may have seen the
+code, click **Reset pairing** in the MouseRemote window; every phone then has to scan the new code.
+
+## Troubleshooting
+
+- **The phone doesn't connect**
+  - Make sure the phone and PC are on the same Wi-Fi (not mobile data, not a guest network).
+  - Make sure the MouseRemote window is open on the PC.
+  - Allow MouseRemote through Windows Firewall: open **Start**, type *Allow an app through Windows Firewall*,
+    click **Change settings**, and tick **Private** next to MouseRemote.
+  - If the PC uses a VPN, turn it off and scan the QR code again.
+- **The phone says "Not paired"** — The pairing was reset on the PC. Scan the QR code again.
+- **The home screen icon looks wrong** — iPhones keep the icon from when it was added. Remove it and add it again.
+- **The Screen tab is slow or blurry** — Open ⚙ Settings and pick **Saver** for weak Wi-Fi, or **Sharp** for a clearer picture.
+
+---
+
+## For developers
 
 ### Prerequisites
-- [Rust](https://rustup.rs/) (1.75+)
-- [Node.js](https://nodejs.org/) (18+)
+
 - Windows 10/11
+- [Rust](https://rustup.rs/) 1.80+
+- [Node.js](https://nodejs.org/) 22.18+
 
 ### Development
 
@@ -36,7 +82,7 @@ The phone opens `http://<PC-IP>:9000` in any browser — no app install needed.
 npm install
 npm --prefix mobile install
 
-# Run the Tauri desktop app (dev mode) — builds the phone UI first
+# Run the desktop app in dev mode (builds the phone UI first)
 npm run tauri dev
 
 # Run the tests
@@ -44,50 +90,76 @@ cd src-tauri && cargo test && cd ..
 npm --prefix mobile test
 ```
 
-### Building an installer
+In dev mode the PC serves `mobile/dist` straight from disk, so after `npm run build:mobile`
+a reload on the phone picks up the change without restarting the app.
+Dev builds are unoptimised, so the Screen tab only manages about 1 frame per second there;
+judge streaming performance on a release build.
+
+### Building the installers
 
 ```bash
 npm run tauri build
 ```
 
-The installers land in `src-tauri/target/release/bundle/`. The phone UI is compiled into
-`mouse-remote.exe`, so the installed app needs no extra files. In dev mode the server reads
-`mobile/dist` from disk instead, so after `npm run build:mobile` a phone reload picks up the
-change without restarting the app.
+The installers (`.msi` and `-setup.exe`) land in `src-tauri/target/release/bundle/`. The phone
+UI is compiled into `mouse-remote.exe`, so the installed app needs no extra files.
 
-### Usage
+### Continuous builds and releases
 
-1. Launch the **MouseRemote** desktop app on your PC
-2. Scan the QR code shown in the app — it pairs your phone automatically.
-   Or open `http://<LAN-IP>:9000` on your phone and type the pairing code the app shows.
-3. The phone remembers the pairing, so next time it connects on its own
-4. Use the tabs to switch between Mouse, Keyboard, Media, Power, and Apps
+[`.github/workflows/build.yml`](.github/workflows/build.yml) runs the tests and builds the installers
+on every push to `main` and on every pull request; the installers are attached to each run.
 
-### Security
+To publish a release:
 
-Only paired phones can control the PC. The desktop app generates a random pairing key
-(saved in `%APPDATA%\com.mouseremote.app\pairing_key`) and puts it in the QR code; the
-server rejects WebSocket connections without it, and refuses connections opened by web
-pages other than its own. **Reset pairing** in the desktop app issues a new key and
-disconnects every phone — use it if someone else may have seen the QR code.
+1. Set the new version in `src-tauri/tauri.conf.json` (e.g. `0.2.0`) and commit it.
+2. Tag and push: `git tag v0.2.0 && git push origin v0.2.0`
 
-## Project Structure
+The workflow then publishes a GitHub Release with `MouseRemote-Setup.exe` and `MouseRemote.msi`
+(fixed names, so the download link at the top always serves the newest release) and
+the notes from [`.github/release-notes.md`](.github/release-notes.md). It refuses to publish if
+the tag doesn't match the version in `tauri.conf.json`.
+
+### Architecture
+
+```
+PC (Tauri desktop app)                         Phone (any browser)
+├── HTTP server :9000 ──── phone UI ────────►  React app (built into the .exe)
+├── WebSocket server :9001 ◄── commands ─────  touch, keys, settings
+│     (pairing key required)  ── screen frames ►  canvas (binary JPEG, acked)
+├── enigo + Win32 SendInput (mouse, keyboard, media)
+└── xcap (screen capture)
+```
+
+The desktop app generates a random pairing key (saved in `%APPDATA%\com.mouseremote.app\pairing_key`)
+and puts it in the QR code. The server rejects connections without it, and refuses connections opened
+by web pages other than its own.
+
+Screen frames are only sent once the phone has drawn the previous ones (at most 2 in flight),
+so a slow connection drops frames instead of building up lag. An unchanged screen isn't sent again.
+
+### Project structure
 
 ```
 MouseRemote/
-├── src/                    # Desktop Tauri UI (React)
-├── src-tauri/              # Rust backend
+├── .github/                  # Build workflow and release notes
+├── src/                      # Desktop window UI (React): QR code, pairing code, status
+├── src-tauri/                # Rust backend
 │   └── src/
-│       ├── lib.rs          # Tauri app entry
-│       ├── ws_server.rs    # WebSocket server (port 9001)
-│       ├── pairing.rs      # Pairing key + Origin checks
-│       ├── http_server.rs  # Serves the phone UI built into the .exe (port 9000)
-│       ├── input_handler.rs # Mouse/keyboard/media/power via enigo
-│       └── window_manager.rs # Windows EnumWindows API
-└── mobile/                 # Mobile PWA (React + Vite)
-    └── src/
-        ├── ws.ts           # WebSocket client singleton
-        └── panels/         # All control panels
+│       ├── lib.rs            # Tauri app entry, desktop commands
+│       ├── ws_server.rs      # WebSocket server (port 9001): pairing check, commands
+│       ├── pairing.rs        # Pairing key, Origin checks
+│       ├── screen_stream.rs  # Screen capture thread, frame encoding, flow control
+│       ├── input_handler.rs  # Mouse / keyboard / media / power
+│       ├── http_server.rs    # Serves the phone UI built into the .exe (port 9000)
+│       └── window_manager.rs # Lists and focuses open windows
+├── mobile/                   # Phone app (React + Vite)
+│   ├── icons/                # App icon source + generate-icons.ps1
+│   └── src/
+│       ├── ws.ts             # WebSocket client (reconnects, binary frames)
+│       ├── SettingsSheet.tsx # Settings
+│       ├── lib/              # Pairing, settings, scrolling, pointer, frame parsing (+ tests)
+│       └── panels/           # One file per tab
+└── docs/superpowers/         # Design notes and implementation plans
 ```
 
 ## License
