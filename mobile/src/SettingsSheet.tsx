@@ -50,7 +50,7 @@ function SpeedControl({ id, minusId, plusId, label, value, limit, onChange }: {
   );
 }
 
-function Toggle({ id, label, hint, checked, onChange }: {
+export function Toggle({ id, label, hint, checked, onChange }: {
   id: string;
   label: string;
   hint: string;

@@ -1,9 +1,18 @@
+mod cursor;
+mod files;
 mod http_server;
 mod input_handler;
 mod pairing;
 mod screen_stream;
+#[cfg(target_os = "windows")]
+mod sound;
+#[cfg(target_os = "windows")]
+mod video;
 mod window_manager;
 mod ws_server;
+
+#[cfg(test)]
+mod dev_server;
 
 use local_ip_address::local_ip;
 use pairing::PairingState;
@@ -119,10 +128,15 @@ pub fn run() {
                 ws_port: WS_PORT,
                 origin_ports: origin_ports.clone(),
             };
+            let files = Arc::new(files::Files::in_downloads());
+            let file_server =
+                files::FileServer { files: Arc::clone(&files), origin_ports: origin_ports.clone() };
             let ws_config = WsConfig {
                 clients: Arc::clone(&clients_for_ws),
                 pairing,
                 origin_ports,
+                files,
+                http_port: HTTP_PORT,
             };
 
             // ── Start WebSocket server in background ───────────────────────
@@ -139,7 +153,7 @@ pub fn run() {
             let rt2 = tokio::runtime::Runtime::new().unwrap();
             std::thread::spawn(move || {
                 rt2.block_on(async move {
-                    if let Err(e) = http_server::start_http_server(HTTP_PORT, hello).await {
+                    if let Err(e) = http_server::start_http_server(HTTP_PORT, hello, file_server).await {
                         eprintln!("[HTTP] Server error: {}", e);
                     }
                 });

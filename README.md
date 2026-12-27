@@ -46,12 +46,33 @@ Keep the MouseRemote window open while you use your phone (minimising it is fine
 | Tab | What it does |
 |---|---|
 | 🖱️ **Mouse** | Touchpad: drag to move, tap to click, two fingers to scroll. Left, middle and right buttons. |
-| 🖥️ **Screen** | See your PC's screen on the phone and tap where you want to click. Pinch to zoom, switch between monitors. |
+| 🖥️ **Screen** | See your PC's screen as live video and control it by touch: click, drag, scroll, type, zoom. Hear its sound, and send files both ways. See [below](#the-screen-tab). |
 | ⌨️ **Keys** | Type on your PC, use shortcuts (copy, paste, undo…) and special keys, and share the clipboard between phone and PC. Tap Ctrl / Alt / Shift / Win once for the next key, twice to hold it (handy for Alt+Tab). |
 | 🎵 **Media** | Play/pause, next/previous track, volume and mute. |
 | ⚡ **Power** | Lock, sleep, restart or shut down the PC (restart and shut down ask first). |
 | 🪟 **Apps** | Remotes for popular apps, and a list of open windows to switch to. |
 | ⚙️ **Settings** | Pointer speed, acceleration, tap to click, scroll speed and direction, screen quality, vibration or click sounds. Saved separately on each phone. |
+
+### The Screen tab
+
+The button at the bottom left switches between two ways to control the PC:
+
+| | **Touch**: act where your finger is | **Trackpad**: your finger moves the pointer |
+|---|---|---|
+| Click / double click | Tap / double tap | Tap / double tap |
+| Right click | Hold, then lift | Two-finger tap |
+| Drag, select text, move windows | Hold, then move | Tap, then hold and move |
+| Scroll | Swipe, or two fingers | Two fingers |
+| Zoom | Pinch (then swipe to look around) | Pinch |
+
+The other buttons open the phone's keyboard, show or hide the mouse buttons, show the whole screen
+again after zooming, and fill the phone's screen. **⋯** has shortcuts and:
+
+- **Send files to PC** saves them in the PC's Downloads folder and copies them, so you can paste them anywhere.
+- **Get copied files** fetches the files you copied on the PC (Ctrl+C in Explorer).
+- **Play the PC's sound here** while the tab is open.
+
+The lock screen and admin prompts can't be shown or controlled: Windows hides them from other programs.
 
 Phones pair automatically: no code to type, and a PC restart doesn't undo it. With several PCs,
 tap the connection badge at the top of the remote to see every PC running MouseRemote on your
@@ -72,6 +93,11 @@ and close MouseRemote on public or shared Wi-Fi.
 - **It connected to the wrong PC** — Tap the connection badge at the top of the remote and pick your PC from the list.
 - **The home screen icon looks wrong** — iPhones keep the icon from when it was added. Remove it and add it again.
 - **The Screen tab is slow or blurry** — Open ⚙ Settings and pick **Saver** for weak Wi-Fi, or **Sharp** for a clearer picture.
+  Then tap **⋯** in the Screen tab: under *View* it says whether you're getting live video or separate images, which are slower. If it's images:
+  - Allow MouseRemote through Windows Firewall as described above.
+  - An iPhone in Low Power Mode doesn't start live video.
+  - Windows "N" editions need Microsoft's free *Media Feature Pack* (Settings → Optional features).
+- **No sound from the PC** — On an iPhone, check the mute switch. Otherwise touch the picture once: phones only allow sound after a touch.
 
 ---
 
@@ -80,7 +106,7 @@ and close MouseRemote on public or shared Wi-Fi.
 ### Prerequisites
 
 - Windows 10/11
-- [Rust](https://rustup.rs/) 1.80+
+- [Rust](https://rustup.rs/) 1.89+
 - [Node.js](https://nodejs.org/) 22.18+
 
 ### Development
@@ -100,8 +126,10 @@ npm --prefix mobile test
 
 In dev mode the PC serves `mobile/dist` straight from disk, so after `npm run build:mobile`
 a reload on the phone picks up the change without restarting the app.
-Dev builds are unoptimised, so the Screen tab only manages about 1 frame per second there;
-judge streaming performance on a release build.
+Dev builds are unoptimised, so the Screen tab is slow there; judge streaming performance on a
+release build. To try the phone UI against this PC without installing anything (it uses ports of its
+own), run `cargo test --release dev_server -- --ignored --nocapture` in `src-tauri` and open
+`http://<your PC's address>:19000`.
 
 ### Building the installers
 
@@ -133,10 +161,13 @@ the tag doesn't match the version in `tauri.conf.json`.
 PC (Tauri desktop app)                         Phone (any browser)
 ├── HTTP server :9000 ──── phone UI ────────►  React app (built into the .exe)
 ├── WebSocket server :9001 ◄── commands ─────  touch, keys, settings
-│     (pairing key required)  ── screen frames ►  canvas (binary JPEG, acked)
+│     (pairing key required)  ── pointer, sound, JPEG ►  canvas, Web Audio
+├── WebRTC over UDP ─────── live video ──────►  <video> (H.264)
 ├── GET :9000/api/hello ───────────────────►  name + key (automatic pairing, PC list)
+├── /api/files/<ticket> ◄── files both ways ►  one-time addresses from the WebSocket
 ├── enigo + Win32 SendInput (mouse, keyboard, media)
-└── xcap (screen capture)
+├── Desktop Duplication → Media Foundation (video), xcap (JPEG)
+└── WASAPI loopback (sound)
 ```
 
 The desktop app generates a random pairing key (saved in `%APPDATA%\com.mouseremote.app\pairing_key`,
@@ -146,8 +177,17 @@ phone asks every address in its /24 subnet to list the PCs on the Wi-Fi. Browser
 from private-network addresses read that answer (CORS), and the WebSocket server refuses
 connections opened by web pages outside the local network, so websites can't take control.
 
-Screen frames are only sent once the phone has drawn the previous ones (at most 2 in flight),
-so a slow connection drops frames instead of building up lag. An unchanged screen isn't sent again.
+**The picture** starts as JPEG frames over the WebSocket, which work everywhere. The phone then sends
+a WebRTC offer; once video is on its screen it stops acknowledging JPEG frames, so the PC stops
+sending them (at most 2 are ever in flight). If video breaks off, the phone asks for a new stream,
+gets images at once and tries video again after 5 seconds. Video is encoded by the graphics card
+where possible, otherwise by the encoder that comes with Windows. Its bitrate follows the measured
+Wi-Fi speed; below 2 Mbit/s the picture also gets smaller (1280 pixels wide, below 1 Mbit/s 960) until
+the connection has been faster for a few seconds. A still screen is sharpened for a few frames and
+then costs nothing. The PC's pointer is sent separately and drawn by the phone.
+
+**Files** need a ticket that the PC hands out over the paired WebSocket: a random address, good for
+one file and one hour. The phone can only fetch files that were copied on the PC.
 
 ### Project structure
 
@@ -160,17 +200,22 @@ MouseRemote/
 │       ├── lib.rs            # Tauri app entry, desktop commands
 │       ├── ws_server.rs      # WebSocket server (port 9001): pairing check, commands
 │       ├── pairing.rs        # Pairing key, Origin checks
-│       ├── screen_stream.rs  # Screen capture thread, frame encoding, flow control
+│       ├── screen_stream.rs  # JPEG frames: capture thread, encoding, flow control
+│       ├── video/            # Live video: capture, colour conversion, H.264, WebRTC
+│       ├── cursor.rs         # The PC's pointer: position and shape
+│       ├── sound.rs          # The PC's sound
+│       ├── files.rs          # File transfer
 │       ├── input_handler.rs  # Mouse / keyboard / media / power
 │       ├── http_server.rs    # Serves the phone UI built into the .exe (port 9000)
-│       └── window_manager.rs # Lists and focuses open windows
+│       ├── window_manager.rs # Lists and focuses open windows
+│       └── dev_server.rs     # Runs the servers without the app, for trying things out
 ├── mobile/                   # Phone app (React + Vite)
 │   ├── icons/                # App icon source + generate-icons.ps1
 │   └── src/
 │       ├── ws.ts             # WebSocket client (reconnects, binary frames)
 │       ├── SettingsSheet.tsx # Settings
-│       ├── lib/              # Pairing, settings, scrolling, pointer, frame parsing (+ tests)
-│       └── panels/           # One file per tab
+│       ├── lib/              # Logic without UI: gestures, zoom, video, sound, files, settings... (+ tests)
+│       └── panels/           # One file per tab; screen/ has the Screen tab's parts
 └── docs/superpowers/         # Design notes and implementation plans
 ```
 

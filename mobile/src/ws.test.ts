@@ -36,7 +36,7 @@ let statuses: [ConnStatus, ConnStatus][];
 let client: WSClient;
 
 beforeEach(() => {
-  mock.timers.enable({ apis: ["setTimeout"] });
+  mock.timers.enable({ apis: ["setTimeout", "Date"] });
   sockets = [];
   statuses = [];
   client = new WSClient((url) => {
@@ -135,4 +135,76 @@ test("removing a binary handler stops delivery", () => {
   remove();
   last().onmessage?.({ data: new ArrayBuffer(4) });
   assert.equal(binary.length, 0);
+});
+
+test("panels hear about reconnects, until they stop listening", () => {
+  const seen: ConnStatus[] = [];
+  const remove = client.addStatusHandler((status) => seen.push(status));
+  client.connect("ws://pc:9001/?key=k");
+  last().open();
+  last().fail();
+  mock.timers.tick(2000);
+  last().open();
+  remove();
+  last().fail();
+  assert.deepEqual(seen, ["connected", "connecting", "connected"]);
+});
+
+/* ── A PC that vanishes without saying so (sleep, crash, cable out) ── */
+
+const alive = () => last().onmessage?.({ data: '{"type":"alive"}' });
+
+test("a PC that goes quiet counts as disconnected and is tried again at once", () => {
+  client.connect("ws://pc:9001/?key=k");
+  last().open();
+  alive();
+  mock.timers.tick(5000);
+  alive();
+  mock.timers.tick(7000);
+  assert.equal(client.status, "connected");
+  mock.timers.tick(1500);
+  assert.equal(client.status, "connecting");
+  assert.equal(sockets.length, 2);
+  last().open();
+  assert.equal(client.status, "connected");
+});
+
+test("anything the PC sends shows that it's there", () => {
+  client.connect("ws://pc:9001/?key=k");
+  last().open();
+  alive();
+  for (let i = 0; i < 10; i++) {
+    mock.timers.tick(5000);
+    last().onmessage?.({ data: new ArrayBuffer(8) });
+  }
+  assert.equal(sockets.length, 1);
+});
+
+test("older versions that never say they're alive may be quiet", () => {
+  client.connect("ws://pc:9001/?key=k");
+  last().open();
+  last().onmessage?.({ data: '{"type":"windows_list","windows":[]}' });
+  mock.timers.tick(60_000);
+  assert.equal(client.status, "connected");
+});
+
+test("a phone that was asleep first gives the PC a chance to be heard", () => {
+  client.connect("ws://pc:9001/?key=k");
+  last().open();
+  alive();
+  mock.timers.setTime(Date.now() + 60_000); // timers didn't run meanwhile
+  mock.timers.tick(1);
+  assert.equal(client.status, "connected");
+  alive();
+  mock.timers.tick(7000);
+  assert.equal(client.status, "connected");
+});
+
+test("an attempt that gets no answer is given up and repeated", () => {
+  client.connect("ws://pc:9001/?key=k");
+  mock.timers.tick(8000);
+  assert.equal(sockets.length, 1);
+  assert.equal(sockets[0].readyState, 3);
+  mock.timers.tick(2000);
+  assert.equal(sockets.length, 2);
 });

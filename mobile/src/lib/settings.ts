@@ -3,6 +3,9 @@
 export type StreamQuality = "saver" | "balanced" | "sharp";
 export const STREAM_QUALITIES: StreamQuality[] = ["saver", "balanced", "sharp"];
 
+/** Screen tab: act where the finger is, or move the PC's pointer like a laptop touchpad. */
+export type ScreenPointer = "touch" | "trackpad";
+
 export interface Settings {
   /** Cursor distance per finger distance on the touchpad. */
   pointerSpeed: number;
@@ -16,6 +19,11 @@ export interface Settings {
   naturalScroll: boolean;
   /** Screen tab frame size and JPEG quality; the PC applies it. */
   streamQuality: StreamQuality;
+  screenPointer: ScreenPointer;
+  /** Show the mouse buttons below the Screen tab's picture. */
+  screenButtons: boolean;
+  /** Play the PC's sound on this phone while the Screen tab is open. */
+  screenSound: boolean;
   /** Vibration on Android, click sounds on iPhone. */
   feedback: boolean;
 }
@@ -27,6 +35,9 @@ export const DEFAULT_SETTINGS: Settings = {
   scrollSpeed: 1,
   naturalScroll: true,
   streamQuality: "balanced",
+  screenPointer: "touch",
+  screenButtons: true,
+  screenSound: false,
   feedback: true,
 };
 
@@ -64,6 +75,9 @@ export function sanitizeSettings(raw: unknown): Settings {
     streamQuality: STREAM_QUALITIES.includes(r.streamQuality as StreamQuality)
       ? (r.streamQuality as StreamQuality)
       : d.streamQuality,
+    screenPointer: r.screenPointer === "touch" || r.screenPointer === "trackpad" ? r.screenPointer : d.screenPointer,
+    screenButtons: boolSetting(r.screenButtons, d.screenButtons),
+    screenSound: boolSetting(r.screenSound, d.screenSound),
     feedback: boolSetting(r.feedback, d.feedback),
   };
 }

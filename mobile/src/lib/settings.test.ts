@@ -21,7 +21,7 @@ function memoryStorage(initial: Record<string, string> = {}): StorageLike & { da
   };
 }
 
-test("defaults match today's behaviour", () => {
+test("defaults keep the original behaviour", () => {
   assert.deepEqual(DEFAULT_SETTINGS, {
     pointerSpeed: 1.8,
     acceleration: false,
@@ -29,8 +29,16 @@ test("defaults match today's behaviour", () => {
     scrollSpeed: 1,
     naturalScroll: true,
     streamQuality: "balanced",
+    screenPointer: "touch",
+    screenButtons: true,
+    screenSound: false,
     feedback: true,
   });
+});
+
+test("sanitize accepts only known pointer modes", () => {
+  assert.equal(sanitizeSettings({ screenPointer: "trackpad" }).screenPointer, "trackpad");
+  assert.equal(sanitizeSettings({ screenPointer: "laser" }).screenPointer, "touch");
 });
 
 test("sanitize fills in missing settings", () => {

@@ -3,6 +3,7 @@
 //! acknowledged enough earlier frames, so at most `MAX_IN_FLIGHT` frames are ever queued and
 //! latency can't build up on slow Wi-Fi. Unchanged screens aren't re-encoded or re-sent.
 
+use crate::cursor::{spawn_tracker, CursorTracker};
 use crate::input_handler::MonitorRect;
 use image::buffer::ConvertBuffer;
 use image::codecs::jpeg::JpegEncoder;
@@ -195,6 +196,7 @@ fn capture_loop(s: CaptureStream) {
         return;
     }
     *s.streamed_monitor.lock().unwrap() = Some(rect);
+    keep_display_on();
 
     let stream_id = wire_stream_id(s.token);
     let info = json!({
@@ -210,6 +212,12 @@ fn capture_loop(s: CaptureStream) {
         return;
     }
     println!("[Stream] Started stream {} (monitor {}, {:?})", stream_id, idx, s.quality);
+    spawn_tracker(CursorTracker {
+        streams: Arc::clone(&s.streams),
+        token: s.token,
+        tx: s.tx.clone(),
+        monitor: rect,
+    });
 
     let mut monitor = monitor;
     let frames = FrameLoop {
@@ -222,6 +230,18 @@ fn capture_loop(s: CaptureStream) {
     };
     stream_frames(&mut monitor, &frames);
     println!("[Stream] Stopped stream {}", stream_id);
+}
+
+/// A display that switches itself off can't be captured, so it stays on while someone is watching.
+/// Windows forgets this when the calling thread ends, which for this one is when the stream does.
+fn keep_display_on() {
+    #[cfg(target_os = "windows")]
+    unsafe {
+        use windows::Win32::System::Power::{
+            SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED,
+        };
+        SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
+    }
 }
 
 /// Where frames come from: a monitor in the app, a fake screen in tests.
@@ -249,6 +269,19 @@ impl FrameLoop {
     fn active(&self) -> bool {
         self.streams.is_active(self.token)
     }
+
+    /// Windows is hiding the screen from us (lock screen, admin prompt), or has stopped doing so.
+    fn report_blocked(&self, blocked: bool) {
+        let msg = json!({ "type": "screen_blocked", "stream_id": self.stream_id, "blocked": blocked });
+        let _ = self.tx.blocking_send(Message::Text(msg.to_string().into()));
+    }
+
+    /// The monitor changed size, so nothing the phone knows about it holds any more. It answers
+    /// by starting a new stream.
+    fn report_ended(&self) {
+        let msg = json!({ "type": "stream_ended", "stream_id": self.stream_id });
+        let _ = self.tx.blocking_send(Message::Text(msg.to_string().into()));
+    }
 }
 
 /// Send frames until the stream stops: one per credit from the phone, only when the screen
@@ -256,6 +289,7 @@ impl FrameLoop {
 pub fn stream_frames(source: &mut impl FrameSource, f: &FrameLoop) {
     let mut detector = ChangeDetector::default();
     let mut capture_failing = false;
+    let mut size = None;
     let mut last_capture: Option<Instant> = None;
     while f.active() {
         // Wait until the phone has drawn enough earlier frames.
@@ -268,8 +302,9 @@ pub fn stream_frames(source: &mut impl FrameSource, f: &FrameLoop) {
             std::thread::sleep(rest);
         }
         last_capture = Some(Instant::now());
-        let Some(jpeg) = next_changed_frame(source, f, &mut detector, &mut capture_failing) else {
-            break; // stream stopped
+        let Some(jpeg) = next_changed_frame(source, f, &mut detector, &mut capture_failing, &mut size)
+        else {
+            break; // stream stopped, or the monitor changed
         };
         let frame = Message::Binary(frame_message(f.stream_id, &jpeg).into());
         if f.tx.blocking_send(frame).is_err() {
@@ -279,12 +314,13 @@ pub fn stream_frames(source: &mut impl FrameSource, f: &FrameLoop) {
 }
 
 /// Capture until the screen differs from the last frame sent, then return it as JPEG.
-/// Returns None once the stream is no longer active.
+/// Returns None once the stream is no longer active or the screen is no longer `size`.
 fn next_changed_frame(
     source: &mut impl FrameSource,
     f: &FrameLoop,
     detector: &mut ChangeDetector,
     capture_failing: &mut bool,
+    size: &mut Option<(u32, u32)>,
 ) -> Option<Vec<u8>> {
     loop {
         if !f.active() {
@@ -292,19 +328,27 @@ fn next_changed_frame(
         }
         let image = match source.capture() {
             Ok(image) => {
-                *capture_failing = false;
+                if *capture_failing {
+                    *capture_failing = false;
+                    f.report_blocked(false);
+                }
                 image
             }
             Err(e) => {
-                // e.g. the lock screen or a UAC prompt; keep trying quietly.
+                // e.g. the lock screen or a UAC prompt; tell the phone, then keep trying quietly.
                 if !*capture_failing {
                     eprintln!("[Stream] Capture failed: {}", e);
                     *capture_failing = true;
+                    f.report_blocked(true);
                 }
                 std::thread::sleep(IDLE_POLL);
                 continue;
             }
         };
+        if *size.get_or_insert(image.dimensions()) != image.dimensions() {
+            f.report_ended();
+            return None;
+        }
         if detector.is_same(image.as_raw()) {
             std::thread::sleep(IDLE_POLL);
             continue;
@@ -439,19 +483,30 @@ mod tests {
         captures: u8,
         delay: Duration,
         size: (u32, u32),
+        /// Captures that fail before the first one works (a locked PC).
+        failures: u32,
+        /// Doubles in size after this many captures (a new resolution).
+        grows_after: Option<u8>,
     }
 
     impl FakeScreen {
         fn new(changing: bool) -> Self {
-            Self { changing, captures: 0, delay: Duration::ZERO, size: (16, 9) }
+            Self { changing, captures: 0, delay: Duration::ZERO, size: (16, 9), failures: 0, grows_after: None }
         }
     }
 
     impl FrameSource for FakeScreen {
         fn capture(&mut self) -> Result<RgbaImage, String> {
             std::thread::sleep(self.delay);
+            if self.failures > 0 {
+                self.failures -= 1;
+                return Err("access denied".into());
+            }
             if self.changing {
                 self.captures = self.captures.wrapping_add(1);
+            }
+            if self.grows_after == Some(self.captures) {
+                self.size = (self.size.0 * 2, self.size.1 * 2);
             }
             let shade = self.captures;
             Ok(RgbaImage::from_pixel(self.size.0, self.size.1, image::Rgba([shade, 0, 0, 255])))
@@ -615,6 +670,34 @@ mod tests {
             assert_eq!(decoded.width(), width, "{quality:?}");
             stop(h);
         }
+    }
+
+    #[test]
+    fn the_phone_is_told_once_when_the_screen_is_blocked_and_when_it_is_back() {
+        let mut h = run_screen(FakeScreen { failures: 3, ..FakeScreen::new(false) });
+        std::thread::sleep(Duration::from_millis(800));
+        let mut seen = Vec::new();
+        while let Ok(msg) = h.rx.try_recv() {
+            seen.push(match msg {
+                Message::Text(t) => {
+                    let v: serde_json::Value = serde_json::from_str(&t).unwrap();
+                    assert_eq!((v["type"].as_str(), v["stream_id"].as_u64()), (Some("screen_blocked"), Some(42)));
+                    if v["blocked"] == true { "blocked" } else { "back" }
+                }
+                _ => "frame",
+            });
+        }
+        assert_eq!(seen, ["blocked", "back", "frame"]);
+        stop(h);
+    }
+
+    #[test]
+    fn a_new_resolution_ends_the_stream_and_the_phone_is_told() {
+        let mut h = run_screen(FakeScreen { grows_after: Some(2), ..FakeScreen::new(true) });
+        h.thread.join().unwrap();
+        assert!(matches!(h.rx.try_recv(), Ok(Message::Binary(_))), "one frame at the old size");
+        let Ok(Message::Text(text)) = h.rx.try_recv() else { panic!("expected a message") };
+        assert_eq!(text.as_str(), r#"{"stream_id":42,"type":"stream_ended"}"#);
     }
 
     #[test]

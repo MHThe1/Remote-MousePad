@@ -36,6 +36,17 @@ pub enum RemoteCommand {
     StopScreenStream,
     /// The phone has drawn a frame of stream `stream_id` and can take another.
     FrameAck { stream_id: u32 },
+    /// The phone can play live video of stream `stream_id`; `sdp` is its WebRTC offer.
+    VideoOffer { stream_id: u32, sdp: String },
+    /// Play the PC's sound on the phone, or stop doing so.
+    StartSound,
+    StopSound,
+    /// The phone wants to send files with these names (see files.rs).
+    SendFiles { names: Vec<String> },
+    /// It has sent the files these tickets were for.
+    FilesSent { tickets: Vec<String> },
+    /// The phone wants the files copied on the PC.
+    GetCopiedFiles,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
@@ -145,7 +156,13 @@ impl InputHandler {
             | RemoteCommand::MouseMoveAbs { .. }
             | RemoteCommand::StartScreenStream { .. }
             | RemoteCommand::StopScreenStream
-            | RemoteCommand::FrameAck { .. } => {
+            | RemoteCommand::FrameAck { .. }
+            | RemoteCommand::VideoOffer { .. }
+            | RemoteCommand::StartSound
+            | RemoteCommand::StopSound
+            | RemoteCommand::SendFiles { .. }
+            | RemoteCommand::FilesSent { .. }
+            | RemoteCommand::GetCopiedFiles => {
                 // handled in ws_server
             }
         }
@@ -155,11 +172,9 @@ impl InputHandler {
     /// Move the cursor to virtual-desktop coordinates (physical pixels, any monitor).
     pub fn move_abs(&mut self, x: i32, y: i32) -> Result<(), BoxError> {
         // enigo scales absolute moves to the primary display only, so on Windows it can
-        // never reach another monitor. SetCursorPos takes virtual-desktop coordinates.
+        // never reach another monitor.
         #[cfg(target_os = "windows")]
-        unsafe {
-            windows::Win32::UI::WindowsAndMessaging::SetCursorPos(x, y)?;
-        }
+        send_move_abs(x, y)?;
         #[cfg(not(target_os = "windows"))]
         self.enigo.move_mouse(x, y, Coordinate::Abs)?;
         Ok(())
@@ -232,23 +247,35 @@ pub enum KeyAction {
 /// Plan the OS key events for a combo such as "ctrl+shift+escape", given the keys the phone is
 /// already holding down (locked modifiers).
 pub fn plan_key_press(combo: &str, held: &[Key]) -> Vec<KeyAction> {
-    let mut parts: Vec<&str> = combo.split('+').collect();
-    let main = parts.pop().unwrap_or("");
-    let Some(main_key) = str_to_key(main) else {
+    // "+" separates the keys, but can also be the last one: "ctrl++", or just "+".
+    let (modifiers, main) = match combo.strip_suffix('+') {
+        Some(rest) => (rest.strip_suffix('+').unwrap_or(rest), "+"),
+        None => combo.rsplit_once('+').unwrap_or(("", combo)),
+    };
+    let Some(mut main_key) = str_to_key(main) else {
         return Vec::new();
     };
 
+    let names = modifiers.split('+');
     let mut modifiers: Vec<Key> = Vec::new();
-    for modifier in parts.iter().filter_map(|p| str_to_modifier(p)) {
+    for modifier in names.filter_map(str_to_modifier) {
         if !held.contains(&modifier) && !modifiers.contains(&modifier) {
             modifiers.push(modifier);
         }
     }
 
-    let mut actions: Vec<KeyAction> = modifiers.iter().map(|&k| KeyAction::Press(k)).collect();
     // Unicode text input ignores modifiers, so only type as text when none are involved.
     let type_as_text =
         matches!(main_key, Key::Unicode(_)) && modifiers.is_empty() && held.is_empty();
+    if let (Key::Unicode(c), false) = (main_key, type_as_text) {
+        if let Some(key) = shifted_key(c) {
+            main_key = key;
+            if !held.contains(&Key::Shift) && !modifiers.contains(&Key::Shift) {
+                modifiers.push(Key::Shift);
+            }
+        }
+    }
+    let mut actions: Vec<KeyAction> = modifiers.iter().map(|&k| KeyAction::Press(k)).collect();
     actions.push(if type_as_text {
         KeyAction::Text(main.to_string())
     } else {
@@ -256,6 +283,26 @@ pub fn plan_key_press(combo: &str, held: &[Key]) -> Vec<KeyAction> {
     });
     actions.extend(modifiers.iter().rev().map(|&k| KeyAction::Release(k)));
     actions
+}
+
+/// The key that types `c` together with Shift on the PC's keyboard layout ("+" and "?" on many),
+/// or None if `c` doesn't take Shift. enigo can't press such characters by itself.
+#[cfg(target_os = "windows")]
+fn shifted_key(c: char) -> Option<Key> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, VkKeyScanExW};
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    let unit = u16::try_from(u32::from(c)).ok()?;
+    let found = unsafe {
+        let thread = GetWindowThreadProcessId(GetForegroundWindow(), None);
+        VkKeyScanExW(unit, GetKeyboardLayout(thread))
+    };
+    // High byte: the modifiers it takes (1 = Shift alone). Low byte: the key.
+    (found >> 8 == 1).then_some(Key::Other((found & 0xff) as u32))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn shifted_key(_: char) -> Option<Key> {
+    None
 }
 
 /// Keys and buttons currently held down on the PC on behalf of a phone, so they can all be
@@ -312,6 +359,47 @@ pub fn monitor_to_virtual(x: i32, y: i32, rect: Option<MonitorRect>) -> (i32, i3
     let max_x = r.width.saturating_sub(1) as i32;
     let max_y = r.height.saturating_sub(1) as i32;
     (r.x + x.clamp(0, max_x), r.y + y.clamp(0, max_y))
+}
+
+/// Pixel -> the 0..65535 scale of an absolute `SendInput` move. Windows maps it back rounding
+/// down, so this rounds up to land on exactly the same pixel.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn normalized_abs(pixel: i32, origin: i32, size: i32) -> i32 {
+    let size = i64::from(size.max(1));
+    let offset = (i64::from(pixel) - i64::from(origin)).clamp(0, size - 1);
+    ((offset * 65536 + size - 1) / size) as i32
+}
+
+/// Move the pointer with `SendInput`, like button events, so that a press, move and release
+/// happen in the order they were sent (`SetCursorPos` could overtake a queued button press and
+/// start a drag in the wrong place).
+#[cfg(target_os = "windows")]
+fn send_move_abs(x: i32, y: i32) -> Result<(), BoxError> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_MOVE,
+        MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+        SM_YVIRTUALSCREEN,
+    };
+    let input = unsafe {
+        INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx: normalized_abs(x, GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_CXVIRTUALSCREEN)),
+                    dy: normalized_abs(y, GetSystemMetrics(SM_YVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN)),
+                    dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                    ..Default::default()
+                },
+            },
+        }
+    };
+    if unsafe { SendInput(&[input], std::mem::size_of::<INPUT>() as i32) } != 1 {
+        return Err("SendInput refused a mouse move".into());
+    }
+    Ok(())
 }
 
 /// Protocol: positive `dy` scrolls down. Windows: positive wheel delta scrolls up.
@@ -537,6 +625,16 @@ mod tests {
     }
 
     #[test]
+    fn video_and_sound_commands_parse() {
+        assert!(matches!(
+            parse(r#"{"type":"video_offer","stream_id":3,"sdp":"v=0"}"#),
+            RemoteCommand::VideoOffer { stream_id: 3, sdp } if sdp == "v=0"
+        ));
+        assert!(matches!(parse(r#"{"type":"start_sound"}"#), RemoteCommand::StartSound));
+        assert!(matches!(parse(r#"{"type":"stop_sound"}"#), RemoteCommand::StopSound));
+    }
+
+    #[test]
     fn frame_ack_parses_with_stream_id() {
         assert!(matches!(
             parse(r#"{"type":"frame_ack","stream_id":7}"#),
@@ -599,6 +697,38 @@ mod tests {
     }
 
     #[test]
+    fn plus_can_be_the_key_itself() {
+        assert_eq!(plan_key_press("+", &[]), vec![KeyAction::Text("+".into())]);
+        let clicks = |plan: &[KeyAction]| plan.iter().filter(|a| matches!(a, KeyAction::Click(_))).count();
+
+        let zoom_in = plan_key_press("ctrl++", &[]);
+        assert_eq!(zoom_in.first(), Some(&KeyAction::Press(Key::Control)));
+        assert_eq!(zoom_in.last(), Some(&KeyAction::Release(Key::Control)));
+        assert_eq!(clicks(&zoom_in), 1, "{zoom_in:?}");
+        assert_eq!(clicks(&plan_key_press("+", &[Key::Control])), 1);
+        assert_eq!(clicks(&plan_key_press("ctrl+shift++", &[])), 1);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn characters_that_take_shift_are_pressed_with_it() {
+        // Depends on the keyboard layout: only checked where Shift+/ or the like types "?".
+        let Some(key) = shifted_key('?') else { return };
+        assert_eq!(shifted_key('a'), None);
+        assert_eq!(
+            plan_key_press("ctrl+?", &[]),
+            vec![
+                KeyAction::Press(Key::Control),
+                KeyAction::Press(Key::Shift),
+                KeyAction::Click(key),
+                KeyAction::Release(Key::Shift),
+                KeyAction::Release(Key::Control),
+            ]
+        );
+        assert_eq!(plan_key_press("?", &[Key::Control, Key::Shift]), vec![KeyAction::Click(key)]);
+    }
+
+    #[test]
     fn unknown_key_does_nothing() {
         assert_eq!(plan_key_press("nonsense", &[]), vec![]);
         assert_eq!(plan_key_press("ctrl+nonsense", &[]), vec![]);
@@ -650,6 +780,48 @@ mod tests {
     #[test]
     fn abs_coordinates_pass_through_without_a_monitor() {
         assert_eq!(monitor_to_virtual(300, 400, None), (300, 400));
+    }
+
+    #[test]
+    fn normalized_moves_land_on_the_exact_pixel() {
+        // Two monitors side by side, the left one at negative coordinates.
+        let (origin, size) = (-1920, 5760);
+        for pixel in origin..origin + size {
+            let n = i64::from(normalized_abs(pixel, origin, size));
+            assert!((0..=65535).contains(&n));
+            assert_eq!(n * i64::from(size) / 65536 + i64::from(origin), i64::from(pixel));
+        }
+    }
+
+    #[test]
+    fn normalized_moves_are_clamped_to_the_desktop() {
+        assert_eq!(normalized_abs(-50, 0, 1920), 0);
+        assert_eq!(normalized_abs(5000, 0, 1920), normalized_abs(1919, 0, 1920));
+    }
+
+    /// Moves the real pointer for a moment and puts it back, so it only runs on request.
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore = "moves the real mouse pointer"]
+    fn move_abs_reaches_the_requested_pixel() {
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+        let position = || {
+            let mut p = POINT::default();
+            unsafe { GetCursorPos(&mut p) }.unwrap();
+            (p.x, p.y)
+        };
+        let before = position();
+        let mut reached = Vec::new();
+        for target in [(3, 5), (641, 377), (1279, 713)] {
+            send_move_abs(target.0, target.1).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            reached.push((target, position()));
+        }
+        send_move_abs(before.0, before.1).unwrap();
+        for (target, got) in reached {
+            assert_eq!(target, got);
+        }
     }
 
     #[test]

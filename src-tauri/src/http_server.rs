@@ -3,6 +3,7 @@
 //! the folder from disk at runtime instead (rust-embed's default), so rebuilding the phone UI
 //! doesn't require recompiling the app.
 
+use crate::files::{self, FileServer};
 use crate::pairing::{discovery_origin, format_key, PairingState};
 use axum::body::Body;
 use axum::extract::State;
@@ -122,7 +123,11 @@ async fn serve_asset(uri: Uri) -> Response<Body> {
     asset_response(uri.path(), |p| MobileAssets::get(p).map(|f| f.data))
 }
 
-pub async fn start_http_server(port: u16, hello: Hello) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+pub async fn start_http_server(
+    port: u16,
+    hello: Hello,
+    file_server: FileServer,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if MobileAssets::get("index.html").is_none() {
         eprintln!("[HTTP] Phone UI is missing: run `npm run build` in mobile/ and rebuild");
     }
@@ -130,6 +135,7 @@ pub async fn start_http_server(port: u16, hello: Hello) -> Result<(), Box<dyn st
     let app = Router::new()
         .route("/api/hello", get(serve_hello))
         .with_state(hello)
+        .route(files::ROUTE, files::routes(file_server))
         .fallback(serve_asset);
 
     let addr = SocketAddr::from(([0, 0, 0, 0], port));

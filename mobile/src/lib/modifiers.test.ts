@@ -22,6 +22,7 @@ test("tapping a modifier cycles off → once → locked → off", () => {
 test("composeKey prefixes one-shot modifiers", () => {
   assert.equal(composeKey("c", mods({ ctrl: "once" })), "ctrl+c");
   assert.equal(composeKey("t", mods({ ctrl: "once", shift: "once" })), "ctrl+shift+t");
+  assert.equal(composeKey("+", mods({ ctrl: "once" })), "ctrl++");
 });
 
 test("composeKey does not repeat a modifier the key already has", () => {

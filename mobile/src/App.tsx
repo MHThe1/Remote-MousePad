@@ -7,7 +7,7 @@ import {
 } from "./lib/discovery";
 import InstallHint from "./InstallHint";
 import TouchpadPanel from "./panels/TouchpadPanel";
-import ScreenPanel from "./panels/ScreenPanel";
+import ScreenPanel, { type Chrome } from "./panels/ScreenPanel";
 import KeyboardPanel from "./panels/KeyboardPanel";
 import MediaPanel from "./panels/MediaPanel";
 import PowerPanel from "./panels/PowerPanel";
@@ -51,6 +51,7 @@ export default function App() {
   const [pc, setPc] = useState<PcTarget | null>(startTarget);
   const pcRef = useRef<PcTarget | null>(startTarget);
   const [showSettings, setShowSettings] = useState(false);
+  const [chrome, setChrome] = useState<Chrome>("normal");
 
   /** Open the connection and remember the PC (and keep its key in the address for home screen icons). */
   const openConnection = (target: PcTarget) => {
@@ -113,7 +114,7 @@ export default function App() {
   };
 
   return (
-    <div className="mobile-app">
+    <div className={`mobile-app chrome-${chrome}`}>
       {/* Pairing / connection screen */}
       {showConnect && (
         <ConnectScreen
@@ -158,7 +159,7 @@ export default function App() {
       {/* Panel */}
       <main className="panel-area">
         {panel === "touchpad" && <TouchpadPanel />}
-        {panel === "screen" && <ScreenPanel />}
+        {panel === "screen" && <ScreenPanel onChrome={setChrome} />}
         {panel === "keyboard" && <KeyboardPanel />}
         {panel === "media" && <MediaPanel />}
         {panel === "power" && <PowerPanel />}
